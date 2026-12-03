@@ -71,9 +71,13 @@ for h in $HELPERS; do
     || { print -u2 "hud-build: helper $h collides with the app or its CLI"; exit 1; }
 done
 
-swift build -c "$CONFIG" --product "$PRODUCT"
-if (( HAS_CLI )); then swift build -c "$CONFIG" --product "${PRODUCT}CLI"; fi
-for h in $HELPERS; do swift build -c "$CONFIG" --product "$h"; done
+# SwiftPM can remove staged binary frameworks between single-product builds. Build the
+# app and its helpers in one graph so every product's runtime files are present for signing.
+if (( HAS_CLI || ${#HELPERS} )); then
+  swift build -c "$CONFIG"
+else
+  swift build -c "$CONFIG" --product "$PRODUCT"
+fi
 BIN="$(swift build -c "$CONFIG" --show-bin-path)"
 
 APP="build/$PRODUCT.app"
@@ -126,7 +130,9 @@ for f in "$APP/Contents/Helpers"/*(N.); do EXECUTABLES+=("$f"); done
 FRAMEWORKS=()
 for exe in $EXECUTABLES; do
   for fw in ${(f)"$(otool -L "$exe" | sed -nE 's|^[[:space:]]*@rpath/([^/]+\.framework)/.*|\1|p')"}; do
-    [[ -n "$fw" && -d "$BIN/$fw" && ${FRAMEWORKS[(Ie)$fw]} -eq 0 ]] && FRAMEWORKS+=("$fw")
+    [[ -n "$fw" ]] || continue
+    [[ -d "$BIN/$fw" ]] || { print -u2 "hud-build: $exe requires missing $fw"; exit 1; }
+    (( ${FRAMEWORKS[(Ie)$fw]} )) || FRAMEWORKS+=("$fw")
   done
 done
 if (( ${#FRAMEWORKS} )); then

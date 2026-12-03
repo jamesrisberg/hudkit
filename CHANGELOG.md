@@ -7,6 +7,9 @@ is 0.x a contract addition bumps the minor version and additive API or fixes the
 
 ## [Unreleased]
 
+### Fixed
+- App bundles with helpers keep the Swift frameworks required by every executable.
+
 ## [0.5.3] - 2026-11-14
 
 ### Fixed
