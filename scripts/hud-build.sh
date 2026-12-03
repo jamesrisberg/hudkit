@@ -154,7 +154,20 @@ xattr -cr "$APP"
 ENTITLEMENTS=()
 [[ -f "$PRODUCT.entitlements" ]] && ENTITLEMENTS=(--entitlements "$PRODUCT.entitlements")
 # Inside out: codesign seals what is already signed, so the app goes last.
-for fw in $FRAMEWORKS; do "${SIGN[@]}" "$APP/Contents/Frameworks/$fw"; done
+for fw in $FRAMEWORKS; do
+  framework="$APP/Contents/Frameworks/$fw"
+  if [[ "$fw" == Sparkle.framework ]]; then
+    # Sparkle's manual distribution signing order. Only Downloader may have sandbox entitlements.
+    version="$framework/Versions/Current"
+    for service in "$version/XPCServices/Installer.xpc"(N); do "${SIGN[@]}" "$service"; done
+    for service in "$version/XPCServices/Downloader.xpc"(N); do
+      "${SIGN[@]}" --preserve-metadata=entitlements "$service"
+    done
+    "${SIGN[@]}" "$version/Autoupdate"
+    "${SIGN[@]}" "$version/Updater.app"
+  fi
+  "${SIGN[@]}" "$framework"
+done
 if (( HAS_CLI )); then
   "${SIGN[@]}" "$APP/Contents/Helpers/$CLI_NAME"
 fi
