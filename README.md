@@ -315,4 +315,6 @@ directory.
 
 MIT, see [LICENSE](LICENSE). `Kits/VoiceKit/Vendor/Kokoro` is Apache-2.0, see its
 [LICENSE](Kits/VoiceKit/Vendor/Kokoro/LICENSE) and
-[PROVENANCE.md](Kits/VoiceKit/Vendor/Kokoro/PROVENANCE.md).
+[PROVENANCE.md](Kits/VoiceKit/Vendor/Kokoro/PROVENANCE.md). `Kits/VoiceKit/Vendor/onnxruntime-swift-package-manager` is MIT, see its
+[LICENSE](Kits/VoiceKit/Vendor/onnxruntime-swift-package-manager/LICENSE) and
+[PROVENANCE.md](Kits/VoiceKit/Vendor/onnxruntime-swift-package-manager/PROVENANCE.md).

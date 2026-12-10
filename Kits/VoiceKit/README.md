@@ -11,8 +11,9 @@ the microphone: the host feeds it audio.
 .product(name: "VoiceKit", package: "VoiceKit")
 ```
 
-Dependencies: [onnxruntime-swift-package-manager](https://github.com/microsoft/onnxruntime-swift-package-manager)
-1.24.2 (wake models) and the vendored Kokoro package in `Kits/VoiceKit/Vendor/Kokoro`
+Dependencies: the vendored ONNX Runtime Swift package 1.24.2 in
+`Kits/VoiceKit/Vendor/onnxruntime-swift-package-manager` (wake models; MIT, see its `PROVENANCE.md`)
+and the vendored Kokoro package in `Kits/VoiceKit/Vendor/Kokoro`
 (Apache-2.0, see its `PROVENANCE.md`), which brings [mlx-swift](https://github.com/ml-explore/mlx-swift)
 0.31.3. On a cold cache an app that depends on VoiceKit fetches about 120 MB of checkouts and
 68 MB of ONNX Runtime archives. VoiceKit is a library package, so it commits no

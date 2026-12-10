@@ -10,7 +10,7 @@ let package = Package(
         .library(name: "VoiceKit", targets: ["VoiceKit"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/microsoft/onnxruntime-swift-package-manager", exact: "1.24.2"),
+        .package(path: "Vendor/onnxruntime-swift-package-manager"),
         .package(path: "Vendor/Kokoro"),
     ],
     targets: [
