@@ -18,7 +18,8 @@ family app; **may** is optional.
 
 Contents: [Versioning](#versioning) · [Manifest](#manifest) · [Socket](#socket) ·
 [Verbs](#verbs) · [subscribe](#subscribe-and-state-events) · [Settings schema](#settings-schema) ·
-[docks.json](#docksjson) · [Behaviour](#behaviour-hover-and-windowed) · [Widgets](#widgets) · [File drops](#file-drops) ·
+[docks.json](#docksjson) · [Behaviour](#behaviour-hover-and-windowed) · [Widgets](#widgets) ·
+[Commands and shortcuts](#commands-and-shortcuts) · [App search results](#app-search-results) · [File drops](#file-drops) ·
 [Agent sessions](#agent-sessions) · [Text feed](#text-feed) ·
 [Launch announcement](#launch-announcement) · [Menu bar consolidation](#menu-bar-consolidation) ·
 [What MacHUD guarantees](#what-machud-guarantees) · [Compliance checklist](#compliance-checklist)
@@ -38,6 +39,13 @@ Contract 0.3 adds [widgets](#widgets): the `widget` panel kind and the `widget` 
 built on HUDKit before 0.3 decodes `"kind": "widget"` as `windowed` and would offer the widget as
 a windowed app, so an app that serves widgets needs a MacHUD built on HUDKit 0.3 or later. From
 0.3 on, a kind the reader does not know is kept and ignored, never read as windowed.
+
+Contract 0.6 adds [commands and shortcuts](#commands-and-shortcuts) (the manifest's `commands`,
+`host.json`'s `hostsHotkeys`, `hello`'s `hotkeys` and the `hotkeys` event) and
+[app search results](#app-search-results) (the manifest's `search` and the `search` verb). None
+needs a version check: MacHUD sees `commands` and `search` in the manifest, and an app that
+releases its shortcuts to MacHUD says so in `hello`. An app with no `commands` works as before,
+including one built on older HUDKit.
 
 ## Manifest
 
@@ -76,6 +84,8 @@ copies it into the bundle.
 | `socket` | string | yes | | Socket **name**: the path is `~/Library/Application Support/MacHUD/sockets/<socket>.sock`. A value starting with `/` is used as an absolute path. Family apps use `<repo>`, which is also the CLI's name. |
 | `panels` | array of Panel | no | `[]` | The app's panels. An app with none is discovered but has nothing to show. |
 | `iconName` | string | no | none | SF Symbol MacHUD shows when the bundle has no icon. A non-string value is ignored. |
+| `commands` | array of Command | no | `[]` | What the user can run from MacHUD's search bar and shortcuts ([Commands and shortcuts](#commands-and-shortcuts)). |
+| `search` | object | no | none | Present when the app answers the `search` verb with rows for MacHUD's search bar ([App search results](#app-search-results)). |
 
 ### Panel
 
@@ -98,6 +108,9 @@ Rules:
 - A size that is not exactly two numbers, or a missing `id`/`name`/`socket` (top level) or `id`
   (panel), makes the whole manifest invalid: MacHUD skips the app and lists it under `failures`
   in `machud apps`. Unknown keys are ignored.
+- `commands` and `search` are read leniently: an entry of the wrong shape is left out and
+  reported in `HUDManifest.problems` (`commands[2]: args.all: expected a string`); it never makes
+  the manifest invalid.
 - `hello` returns the panels as JSON (`HUDManifest.Panel.json`): every key above, with
   `capabilities` and `verbs` always present and absent optionals omitted.
 - An app keeps a `builtinManifest` in code that equals the file (used under `swift run` and in
@@ -196,6 +209,10 @@ Replies are shown with keys in a readable order.
   `verbs`.
 - `statusItem` is present once the app attached a `HUDStatusItemPolicy` (`host` only while a
   `host.json` exists).
+- `verbs` also lists `search` when the app set `router.searchHandler`.
+- `hotkeys` is present once the app attached `HUDCommandHotKeys`:
+  `{"hosted", "enabled", "registered": [<command id>], "failed": [<command id>], "hostFile", "host"?}`
+  (see [The shortcut handoff](#the-shortcut-handoff)).
 
 ### state
 
@@ -403,9 +420,10 @@ MacHUD's `apps quit` rely on it.
   closes. Anything the client writes after the request is ignored.
 - `events=a,b` limits the stream to those event names; without it every event is sent. The
   contract defines two events: `state`, `{"event": "state", "panels": [<panel state>, ...]}`
-  (`router.publishState()`, all panels, or `router.publishPanel(id)`, one panel), and
-  `widget`, a user change to a widget (see [Widgets](#widgets)). The third, `quitting`, is
-  described below.
+  (`router.publishState()`, all panels, or `router.publishPanel(id)`, one panel),
+  `widget`, a user change to a widget (see [Widgets](#widgets)), and `hotkeys` (contract 0.6),
+  `{"event": "hotkeys", <hello's hotkeys>}` whenever the app registers or releases its shortcuts
+  (see [The shortcut handoff](#the-shortcut-handoff)). One more, `quitting`, is described below.
 - **`quitting`** (contract 0.3, additive): `{"event": "quitting"}`. When an app terminates on
   purpose (its own Quit menu item, ⌘Q, the `quit` verb: any `NSApplication` termination, not a
   crash or a kill), the control server pushes it once to every subscriber, whatever its `events`
@@ -784,6 +802,168 @@ placeholder.
 - Sends `widget edit on|off` and `widget reveal on|off` to every app serving widgets.
 - Never shows widget panels as dock buttons, and never sends `panel` commands for them.
 
+## Commands and shortcuts
+
+Contract 0.6. The manifest's `commands` say what the user can run from MacHUD's search bar
+(mixed in with apps and files) and from shortcuts, statically, so MacHUD knows every command and
+every default shortcut without launching an app. MacHUD owns every app's shortcuts: it registers
+them, shows them on one page, lets the user change any of them and refuses clashes. An app
+registers its own defaults only while MacHUD is not hosting them.
+
+```json
+"commands": [
+  {"id": "toggle", "title": "Show TallyHUD", "panel": "main",
+   "hotkey": {"key": "h", "modifiers": ["control", "option"]}},
+  {"id": "reset", "title": "Reset the count", "help": "Sets the count back to zero.",
+   "action": "reset", "args": {"to": "0"}, "confirm": true, "keywords": ["zero"]},
+  {"id": "say", "title": "Say something", "action": "say",
+   "input": {"arg": "text", "placeholder": "What to say"}},
+  {"id": "wheel", "title": "Quick wheel", "action": "wheel", "trigger": "hold", "palette": false,
+   "hotkey": {"key": "g", "modifiers": ["control", "option"]}}
+]
+```
+
+### Command
+
+`HUDCommand`. A command toggles a panel or runs an action, never both.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `id` | string | required | Unique within the app: lower-case letters, digits and dashes. MacHUD names it `<app id>/<command id>` (`xyz.machud.tallyhud/toggle`), the key of the user's override. |
+| `title` | string | required | What the search bar and the Shortcuts page show. Name the thing, not the app's verb: "Show servers", "New Scratch pad". |
+| `help` | string | none | One line saying what it does. |
+| `panel` | string | none | A dock panel (`hover` or `windowed`) the command toggles from a shortcut and shows from the search bar. |
+| `action` | string | none | The action it runs: `action name=<action>`. |
+| `args` | object of strings | `{}` | Fixed arguments sent with `action`. Values are strings (`{"all": "1"}`). |
+| `input` | `{"arg", "placeholder"?}` | none | One text argument: the search bar turns into a field for it (the title as a chip, `placeholder` shown) and sends the text as `<arg>=<text>`. Absent from the request when the caller has no text. |
+| `hotkey` | `{"key", "modifiers"}` | none | The default shortcut (`HUDHotKey`'s form, as in MacHUD's `layouts.json`): a key name `HUDHotKeyCenter.keyCode(for:)` knows, modifiers from `control`/`ctrl`, `option`/`alt`, `shift`, `command`/`cmd`. |
+| `trigger` | `"press"` \| `"hold"` | `"press"` | `hold`: the action gets `phase=press` on key down and `phase=release` on key up (a wheel that is open while the key is held). An unknown value is kept, round-trips, and makes the command unusable. |
+| `confirm` | bool | `false` | Destructive: the search bar asks inline before running it, and machud-mcp's `app_action` refuses it without an explicit confirmation argument. The app itself does not ask (its CLI runs the action directly). |
+| `palette` | bool | `true` | `false`: shortcut only, never offered in the search bar. |
+| `keywords` | array of string | `[]` | More words the search bar matches, besides the title and the app's name. |
+
+Rules, checked by `HUDManifest.problems` / `validate()` (an app's manifest test calls
+`validate()`); MacHUD offers and runs only `usableCommands`, the commands without a problem:
+
+- exactly one of `panel` and `action`; `panel` names a dock panel; a panel command has no `args`,
+  no `input` and is not `hold`;
+- `args` and `input.arg` never use `name`, `phase` or `_` (`HUDCommand.reservedArgs`), and
+  `input.arg` is not also a fixed arg;
+- `hotkey`: a known key and known modifiers; a key other than F1-F12 needs control, option or
+  command; no default `hotkey` on a `confirm` command or one with `input` (a key cannot type the
+  argument or answer the question; the user may still bind one in MacHUD);
+- `hold` needs an `action`, a `hotkey` and `"palette": false`;
+- ids are unique, and no two commands share a chord (compared by `HUDHotKey.canonical`): the later
+  one is unusable.
+
+### Running a command
+
+`HUDCommand.request(origin:input:phase:)` is the one translation of a command into a socket
+request; MacHUD, machud-mcp and the app's own fallback (`HUDCommandRunner`) all use it, so a
+command does the same thing whoever runs it. No verb is new: an app answers commands with the
+`panel` and `action` code it already has.
+
+| Command | From a shortcut (`origin: .hotkey`) | From the search bar or MCP (`origin: .palette`) |
+|---|---|---|
+| `panel` | `panel action=toggle id=<panel> reason=summon` | `panel action=show id=<panel> reason=summon` |
+| `action` | `action name=<action> <args…>` | the same, plus `<input.arg>=<text>` |
+| `action`, `hold` | `action name=<action> <args…> phase=press`, then `phase=release` | not offered |
+
+`reason=summon` makes the panel take focus (`HUDPanelWindow.activateOnShow`). The app's reply is
+the usual `panel`/`action` reply.
+
+### The shortcut handoff
+
+MacHUD announces that it hosts shortcuts in `host.json` (`HUDMenuHost`, the file of
+[Menu bar consolidation](#menu-bar-consolidation)) with `"hostsHotkeys": true`. The app side is
+two lines (`HUDCommandRunner`, `HUDCommandHotKeys`):
+
+```swift
+let runner = HUDCommandRunner(router: control.router)   // a command id → the router's panel/action
+HUDCommandHotKeys.attach(runner, enabled: AppEnvironment.hotKeysEnabled)
+```
+
+- While `host.json` says `hostsHotkeys: true` and its pid is alive, the app holds none of its
+  command shortcuts. Otherwise (no file, `hostsHotkeys: false`, a dead pid) it registers each
+  usable command's default `hotkey` and runs the command through `runner` on a press (a hold
+  command on press and release). It follows the file the way `HUDStatusItemPolicy` does: a file
+  watch, and while hosted a check on every app termination and every 5 s, so a crashed MacHUD
+  hands the keys back within seconds.
+- **The acknowledgement.** The app reports `hello`'s `hotkeys` and publishes each change as a
+  `hotkeys` event. `{"hosted": true, "registered": []}` means it has released every shortcut.
+  An app whose `hello` has no `hotkeys` registers its shortcuts itself (older HUDKit, or not
+  adopted): MacHUD lists its commands' shortcuts but does not register them.
+- **Why an acknowledgement:** macOS lets two processes register the same chord. Measured on
+  macOS 27.2 with two processes and Carbon's `RegisterEventHotKey`: both registrations succeed
+  (only a second registration in the same process fails, `eventHotKeyExistsErr`), so MacHUD
+  cannot learn from its own registration that an app still holds a chord.
+- The fallback uses the manifest's defaults, not the user's changes in MacHUD.
+- `<REPO>_NO_HOTKEYS` (`enabled: false`): the app registers nothing and reports `"enabled": false`.
+
+What MacHUD does with them:
+
+1. Writes `host.json` with `hostsHotkeys: true` **before** registering any app's shortcut. An app
+   that starts after that never registers its own.
+2. Registers each usable command's shortcut (the user's override from `layouts.json`, else the
+   default) for apps that are not running, and for a running app once its `hello` or a `hotkeys`
+   event says `"hosted": true`. Until then the app's own registration serves the key.
+3. On a press, runs the command as in [Running a command](#running-a-command) with
+   `origin: .hotkey`, launching the app first if it is not running (as for any command, queued up
+   to 20 s). Before sending to a windowed panel it yields activation to the app, so the app may
+   take focus (macOS 14 and later decline an activation the user did not ask the app for).
+4. A **hold** command reaches only a running app: on key down MacHUD sends `phase=press`; on key
+   up it sends `phase=release` after the press's reply (two connections may otherwise be served
+   out of order), and always sends a release for a press it delivered. If the app is not running
+   at key down, MacHUD launches it and sends neither phase: a wheel that opens after the key is
+   already up would stay open. An app should still close a hold UI by itself when it sees the
+   modifiers up.
+5. Overrides use the same `{"key", "modifiers"}` form; `{"key": ""}` (`HUDHotKey.none`) turns a
+   command's shortcut off.
+6. To stop hosting (quit, or the user turns it off), MacHUD unregisters every app shortcut first,
+   then removes the file or writes `hostsHotkeys: false`; the apps register their defaults again.
+
+Delay of a hold through MacHUD: the socket leg (MacHUD writes the request, the app's handler runs
+on its main thread) measured on an idle Mac, 800 requests over `HUDSocketClient` to a
+`HUDSocketServer` in another process: median 0.2-0.3 ms, 95th percentile 2-4 ms, 99th 5-10 ms,
+worst 18 ms. The Carbon delivery before it is the same whichever process holds the chord.
+
+## App search results
+
+Contract 0.6. An app whose manifest has `search` answers the `search` verb with rows MacHUD mixes
+into its search bar's results (Stash's snippets and images, Scratch's pads).
+
+```json
+"search": {"title": "Scratch pads"}
+```
+
+`title` (optional, default the app's name) says what the rows are, for MacHUD's settings.
+
+```json
+{"command": "search", "args": {"q": "gro", "limit": "8"}}
+{"ok": true, "results": [
+  {"id": "pad-3", "title": "Groceries", "subtitle": "milk, eggs", "kind": "pad", "symbol": "note.text",
+   "action": "open", "args": {"id": "3"}},
+  {"id": "img-12", "title": "diagram.png", "kind": "image", "image": "/Users/me/Library/Application Support/Stash/images/12.png",
+   "action": "paste-image", "args": {"id": "12"}}]}
+```
+
+- `search` is a verb served by the router (`HUDControlRouter.searchVerb`), not an action, so it
+  never collides with an app's own `action search`. The app sets `router.searchHandler`; `hello`
+  lists `search` then. Without a handler: `{ok:false, error:"no search"}`.
+- Request (`HUDSearchQuery`): `q` the text as typed (default empty: the app may offer recent rows
+  or none), `limit` a whole number from 1 (default 10, at most 50; `limit must be a whole number
+  from 1` otherwise).
+- Row (`HUDSearchResult`): `id` (unique among the app's rows and stable across queries), `title`,
+  optional `subtitle`, `kind` (the app's word for it), `image` (absolute path of an image file),
+  `symbol` (SF Symbol), and what opening it runs: `panel` (shown) or `action` with `args`, as a
+  command from the search bar (`HUDSearchResult.request()`). The router drops rows with a
+  `problem` (no id or title, neither or both of `panel` and `action`, a reserved arg, a relative
+  `image`), repeated ids, and rows past `limit`, in the app's order.
+- The handler is called on the main thread with a `reply` it calls once; answer within tens of
+  milliseconds, and do slow work off the main thread before replying.
+- MacHUD asks only **running** apps that declare `search`, never launching one for it, with a
+  short time budget per app, and merges the rows that arrive in time.
+
 ## File drops
 
 - Opt in per panel with `"capabilities": ["acceptsFileDrop"]` (`HUDDrop.capability`). Only then
@@ -874,7 +1054,8 @@ HUDStatusItemPolicy.attach(statusItem, appID: control.manifest.id,       // hide
 ```
 
 - MacHUD writes `~/Library/Application Support/MacHUD/host.json` (`HUDMenuHost`:
-  `{pid, bundleID, hostsMenus, updatedAt}`) at launch and every 60 s, with `hostsMenus: false` when
+  `{pid, bundleID, hostsMenus, hostsHotkeys, updatedAt}`; `hostsHotkeys` is the
+  [shortcut handoff](#the-shortcut-handoff)) at launch and every 60 s, with `hostsMenus: false` when
   its `menuBar.consumeSiblings` setting is off, and removes it on quit. `MACHUD_HOST_FILE`
   overrides the path on both sides; an isolated MacHUD writes its own file.
 - `HUDStatusItemPolicy` sets `statusItem.isVisible = false` while that file says
@@ -930,8 +1111,12 @@ What an app gets without writing any code for it (MacHUD's `docs/API.md` has the
   Show/Hide/Park/Place/Quit/Launch/Settings.
 - **Menu hosting.** With `menuProvider` and `HUDStatusItemPolicy` in the app, MacHUD shows the
   app's status menu in its own and the app's icon hides ([Menu bar consolidation](#menu-bar-consolidation)).
-- **Not provided:** MacHUD does not install an Edit menu, register hotkeys, or restart an app
-  that is not `autoLaunch`. An app handles those itself.
+- **Shortcuts and the search bar** (contract 0.6). MacHUD registers the shortcuts of every app
+  that acknowledges the handoff, with the user's overrides, and offers every usable command with
+  `palette` in its search bar; it asks running apps that declare `search` for rows
+  ([Commands and shortcuts](#commands-and-shortcuts), [App search results](#app-search-results)).
+- **Not provided:** MacHUD does not install an Edit menu, register a shortcut that is not a
+  manifest command, or restart an app that is not `autoLaunch`. An app handles those itself.
 
 ## Compliance checklist
 
@@ -1006,10 +1191,13 @@ check "widget remove"       '"removed":"compliance"'          '{"command":"widge
 check "widget sync"         '"rejected":\[\]'                 '{"command":"widget","args":{"action":"sync","instances":"[]"}}'
 ```
 
-Then, if the app set `menuProvider`; for a panel with `acceptsFileDrop`; and last of all `quit`:
+Then, if the app set `menuProvider`; for a panel with `acceptsFileDrop`; if it declares
+`commands` (`HUDCommandHotKeys` attached) or `search`; and last of all `quit`:
 
 ```sh
 check "menu"   '"items":\['  '{"command":"menu"}'
+check "hotkeys ack" '"hotkeys":\{"' '{"command":"hello"}'
+check "search" '"results":\['  '{"command":"search","args":{"q":"a","limit":"3"}}'
 check "drop"   '"ok":true'   '{"command":"action","args":{"name":"drop","paths":"/tmp/a%20b.txt|/tmp/c.txt"}}'
 check "quit" '"ok":true' '{"command":"quit"}'; sleep 1
 [ -e "$SOCK" ] && echo "FAIL socket left behind" || echo "PASS quit removed the socket"
@@ -1019,6 +1207,13 @@ Beyond the socket, a compliant app also:
 
 - [ ] ships `machud.json` that decodes (`HUDManifest.decode`), with `socket` = CLI name = repo name,
       and a `builtinManifest` equal to it (a test asserts both);
+- [ ] declares its shortcuts and palette entries as `commands`: `validate()` passes, and every
+      command's request is answered by the app (`panel` names its panel, every `action` is one
+      `performAction` handles, a hold action handles `phase=press` and `phase=release`); the
+      template's `testCommandsAreValidAndAnswered` runs each one through the router;
+- [ ] registers command shortcuts only through `HUDCommandHotKeys` (never `HUDHotKeyCenter`
+      directly for a command's chord), so `hello` reports `hotkeys`;
+- [ ] sets `router.searchHandler` if and only if the manifest declares `search`;
 - [ ] uses the window behaviour matching each panel's `kind`, and never takes focus on
       `reason=hover` (a widget-only app has no hover or windowed panel: nothing to check);
 - [ ] calls `router.publishState()` on every state change that does not come through `panel`;

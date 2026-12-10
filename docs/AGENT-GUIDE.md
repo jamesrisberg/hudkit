@@ -27,9 +27,10 @@ Settle these before writing code; ask the user when the request does not say.
 | Product | a Swift identifier; the displayed name and target prefix; lowercased it should equal the repo | `TallyHUD` |
 | Panel kind | `hover`: a glance-and-go panel that drops out of the MacHUD dock while the pointer rests on its button (clipboard, notes, a converter). `windowed`: a working window the user clicks to open and keeps (a file browser, a dashboard). See [section 5](#5-window-behaviour-hover-or-windowed). Desktop widgets are extra panels next to these ([Widgets](#widgets)) | `hover` |
 | Actions | the app's verbs, each `action <verb> k=v` over the socket and a CLI shorthand | `bump`, `reset` |
+| Commands | what the user runs from MacHUD's search bar and shortcuts: the manifest's `commands`, each a panel toggle or an action ([4.4](#44-the-manifest)) | `toggle`, `bump`, `reset` (confirm) |
 | Settings | what the user can change in MacHUD's settings window | `defaultStep` |
 | File drops | does the dock button accept files? (`acceptsFileDrop`) | yes |
-| Hotkey | one unused global hotkey. Taken: ⌃⌥Space, ⌃⌥D, ⌃⌥W, ⌃⌥B (MacHUD), ⌃⌥N and ⌃⌥⇧V (Scratch), ⌃⌥V and ⌃⌥G (Stash), ⌥/ (Sift), ⌃⌥F (ffmpegHUD), ⌃⌥I (magickHUD), ⌃⌥S (serversHUD), ⌃⌥P (Wormhole), ⌃⌥M (MechaHUD), ⌃⌥C (calHUD), ⌃⌥U (UsageHUD), ⌃⌥⇧R (rigHUD) | ⌃⌥H (the template's) |
+| Default shortcut | a command's `hotkey` in the manifest, never registered in code: MacHUD registers it and lets the user change it, and clashes are refused there, but the default is what a user gets first and what the app uses on its own, so pick an unused one. Family defaults: ⌃⌥Space, ⌃⌥D, ⌃⌥W, ⌃⌥B (MacHUD), ⌃⌥N and ⌃⌥⇧V (Scratch), ⌃⌥V and ⌃⌥G (Stash), ⌥/ (Sift), ⌃⌥F (ffmpegHUD), ⌃⌥I (magickHUD), ⌃⌥S (serversHUD), ⌃⌥P (Wormhole), ⌃⌥A (ASCIIHUD), ⌃⌥C (calHUD), ⌃⌥U (UsageHUD), ⌃⌥⇧R (rigHUD); ⌃⌥M is reserved; ⌃⌥T is proposed for termHUD. MacHUD's Shortcuts page shows the live set | ⌃⌥H (the template's) |
 | Dock order | `order` in the manifest; family hover apps use 1-5 | `90` |
 
 ## 1. Prerequisites
@@ -81,7 +82,7 @@ until the user wants the app in their dock ([section 9](#9-register-with-a-runni
 | `Sources/TallyHUDKit/*.swift` | the pure core: models, parsing, persistence. Foundation only, no AppKit | always: the app's logic goes here, with tests |
 | `Sources/TallyHUDKit/AppSettings.swift` | the settings struct, validation (`applying`), `preferences.json` I/O | adding or changing a setting |
 | `Sources/TallyHUD/main.swift` | starts `NSApplication` as an accessory (menu bar) app | never |
-| `Sources/TallyHUD/AppDelegate.swift` | wiring, status item, hotkey, `--snapshot` | hotkey, menu items, `HUDEditMenu`, menu bar consolidation, launch flags |
+| `Sources/TallyHUD/AppDelegate.swift` | wiring, status item, fallback shortcuts (`HUDCommandHotKeys`), `--snapshot` | menu items, `HUDEditMenu`, menu bar consolidation, launch flags |
 | `Sources/TallyHUD/AppEnvironment.swift` | `TALLYHUD_HOME`, `TALLYHUD_SOCKET`, `TALLYHUD_NO_HOTKEYS` | new files under the home dir |
 | `Sources/TallyHUD/AppModel.swift` | observable state the UI and the socket share (main actor) | new state |
 | `Sources/TallyHUD/ControlHost.swift` | the `HUDPanelHost`: panels, states, actions, settings over the socket; `builtinManifest` | new actions, panels, modes |
@@ -421,6 +422,14 @@ final class AppModel: ObservableObject {
       "verbs": ["show", "hide", "toggle", "frame", "mode", "say", "bump", "reset", "drop"],
       "settingsSchema": "settings.json"
     }
+  ],
+  "commands": [
+    {"id": "toggle", "title": "Show TallyHUD", "panel": "main",
+     "hotkey": {"key": "h", "modifiers": ["control", "option"]}},
+    {"id": "bump", "title": "Bump the tally", "action": "bump", "keywords": ["count", "add"]},
+    {"id": "reset", "title": "Reset the tally", "action": "reset", "confirm": true},
+    {"id": "say", "title": "Say something in TallyHUD", "action": "say",
+     "input": {"arg": "text", "placeholder": "What to say"}}
   ]
 }
 ```
@@ -428,6 +437,28 @@ final class AppModel: ObservableObject {
 `verbs` must keep `"frame"` (without it MacHUD places the window through Accessibility instead of
 `panel frame`). `capabilities: ["acceptsFileDrop"]` obliges the app to handle `action drop`
 (4.5). `ControlHost.builtinManifest` must equal this file; `ManifestTests` checks it.
+
+`commands` are what MacHUD's search bar offers (mixed in with apps and files) and what its
+Shortcuts page lists ([CONTRACT.md](CONTRACT.md#commands-and-shortcuts)). Each one runs code the
+app already has: `panel` toggles that panel, `action` sends `action name=<action>` plus `args`
+(and the typed text as `<input.arg>=` for an `input` command). Write titles for a person
+scanning a list ("Bump the tally", not "bump"); mark destructive ones `confirm`; give a default
+`hotkey` only to the one or two commands worth a key, never to a `confirm` or `input` command.
+A wheel or other hold-to-use UI is a `"trigger": "hold"` action with `"palette": false`: its
+action gets `phase=press` and `phase=release`. In `builtinManifest` the same commands are
+`HUDCommand(...)` values. `ManifestTests.testCommandsAreValidAndAnswered` (from the template)
+validates them (`manifest.validate()`) and runs each through the router; keep it.
+
+Rows from the app's own content in the search bar (pads, snippets, images) are `"search": {}` in
+the manifest plus `router.searchHandler` ([CONTRACT.md](CONTRACT.md#app-search-results)):
+
+```swift
+control.router.searchHandler = { [weak self] query, reply in
+    let tallies = self?.model.tallies(matching: query.text).prefix(query.limit) ?? []
+    reply(tallies.map { HUDSearchResult(id: "tally-\($0.id)", title: $0.name, subtitle: "\($0.count)",
+                                        kind: "tally", action: "open", args: ["id": $0.id]) })
+}
+```
 
 ### 4.5 The host (HUDPanelHost)
 
@@ -465,7 +496,14 @@ final class ControlHost: HUDPanelHost {
                           capabilities: [HUDDrop.capability],
                           verbs: ["show", "hide", "toggle", "frame", "mode", "say", "bump", "reset", "drop"],
                           settingsSchema: "settings.json", kind: .hover, order: 90),
-    ], iconName: "number.circle")
+    ], iconName: "number.circle", commands: [
+        HUDCommand(id: "toggle", title: "Show TallyHUD", panel: panelID,
+                   hotkey: HUDHotKey(key: "h", modifiers: ["control", "option"])),
+        HUDCommand(id: "bump", title: "Bump the tally", action: "bump", keywords: ["count", "add"]),
+        HUDCommand(id: "reset", title: "Reset the tally", action: "reset", confirm: true),
+        HUDCommand(id: "say", title: "Say something in TallyHUD", action: "say",
+                   input: HUDCommand.Input(arg: "text", placeholder: "What to say")),
+    ])
 
     let manifest: HUDManifest
     let server: HUDSocketServer
@@ -936,7 +974,10 @@ menu appear in MacHUD's menu with no further work.
   Without one, `~/dev/hudkit/scripts/hud-icon.sh tallyhud .` renders the placeholder
   `Icons/template.svg` into `AppIcon.icns` and `MenuBarIcon.png`/`@2x`. Only draw a new glyph
   when the user asks; otherwise keep the template's placeholder files.
-- Hotkey: `AppDelegate.toggleHotKey` (the template's ⌃⌥H). Pick one from section 0.
+- Shortcuts: the manifest's command `hotkey` (the template's `toggle` on ⌃⌥H; pick from section
+  0). The template's `AppDelegate` attaches `HUDCommandHotKeys`, which registers the defaults only
+  while MacHUD does not host shortcuts and runs them through the router; never register a
+  command's chord with `HUDHotKeyCenter` yourself (it would fire beside MacHUD's).
 - Text input: the template calls `HUDEditMenu.install(appName: "TallyHUD")` first in
   `applicationDidFinishLaunching`; keep it: without it a panel's text fields and text views have no
   ⌘C/⌘V.
@@ -1069,6 +1110,7 @@ settings or their hotkeys, nor show up in their dock:
 | `TALLYHUD_SOCKET=tallyhud-test` | the app, the CLI | socket `~/Library/Application Support/MacHUD/sockets/tallyhud-test.sock` |
 | `TALLYHUD_NO_HOTKEYS=1` | the app | no global hotkeys |
 | `HUD_NO_ANNOUNCE=1` | HUDKit, `hud-build.sh` | the build and the launch do not announce the bundle to MacHUD |
+| `MACHUD_HOST_FILE=/tmp/tallyhud-test/host.json` (optional) | HUDKit | read this `host.json` instead of the live MacHUD's, to try the shortcut handoff (write `{"pid": <a live pid>, "bundleID": "", "hostsMenus": false, "hostsHotkeys": true}` and watch `hello`'s `hotkeys`) |
 
 Rules:
 
@@ -1198,6 +1240,9 @@ user's MacHUD again. Never set `MACHUD_SOCKET` to `/tmp/machud-$(id -u).sock` (t
 | Sending JSON `true` or numbers as args | they arrive as `"1"`, `"3"` | send strings |
 | Launching a build without the isolation variables | it collides with the user's installed copy (socket refused, hotkey taken, settings shared) | section 7 |
 | Building or launching without `HUD_NO_ANNOUNCE=1` | the build is announced to the user's MacHUD and its button appears in their dock | `HUD_NO_ANNOUNCE=1`; undo with `machud apps forget path=<.app>` |
+| Registering a command's hotkey with `HUDHotKeyCenter` | it fires as well as MacHUD's (macOS lets two apps hold one chord) and `hello` reports no `hotkeys` | declare it in `commands`; `HUDCommandHotKeys` registers it |
+| A default `hotkey` on a `confirm` or `input` command, or a hold command without `"palette": false` | `validate()` fails; MacHUD does not offer the command | see [4.4](#44-the-manifest) |
+| An action named `search` for the search bar | `search` is a router verb, not an action | set `router.searchHandler` |
 | A setting named `menuBar.consumed` | the router owns that key once `HUDStatusItemPolicy` is attached | pick another key |
 | `pkill TallyHUD` | kills the user's copy too | `quit` over the socket |
 | `swift test` output ends with "0 tests in 0 suites" | that is the swift-testing runner; XCTest results are above it | grep `Executed ... with 0 failures` and check the exit status |
@@ -1218,7 +1263,10 @@ user's MacHUD again. Never set `MACHUD_SOCKET` to `/tmp/machud-$(id -u).sock` (t
 - [ ] Hover panels never take focus on `reason=hover`; windowed ones use `activateOnShow`.
 - [ ] Every `kind: widget` panel has a registered view, `router.widgetHost` is set before the
       socket starts, and a widget snapshot was inspected.
-- [ ] `HUDEditMenu.install` if there is any text input; hotkey unused by siblings.
+- [ ] `HUDEditMenu.install` if there is any text input.
+- [ ] Every shortcut and palette entry is a manifest command; `validate()` passes; each command is
+      answered (`testCommandsAreValidAndAnswered`); default hotkeys unused by siblings;
+      `HUDCommandHotKeys` attached; `searchHandler` set exactly when the manifest has `search`.
 - [ ] `router.menuProvider` set and `HUDStatusItemPolicy` attached; `<repo> menu` lists the menu.
 - [ ] CLI `--help` lists every shorthand; `docs/CONTRACT.md`, README tables and `CHANGELOG.md`
       describe every verb, setting and flag.

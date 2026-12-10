@@ -7,7 +7,30 @@ is 0.x a contract addition bumps the minor version and additive API or fixes the
 
 ## [Unreleased]
 
+### Added
+- Commands: an app lists what you can run from MacHUD's search bar and shortcuts in its
+  manifest (`commands`: show a panel, or run an action with fixed arguments and optionally
+  one typed argument; a default shortcut; press or hold; ask before running; shortcut only;
+  extra search words). MacHUD reads them without launching the app. A broken entry is left
+  out and reported, never hiding the app. New API: `HUDCommand`, `HUDManifest.commands`,
+  `problems`, `validate()`, `usableCommands`, `command(id:)`, and `HUDCommand.request`, the
+  one translation of a command into a `panel` or `action` request.
+- One owner for shortcuts: while MacHUD hosts shortcuts (`host.json` `hostsHotkeys`), apps
+  leave their default shortcuts to it, and take them back when MacHUD quits or crashes. New
+  API: `HUDCommandRunner` (runs a command through the app's own router),
+  `HUDCommandHotKeys` (registers the defaults only while MacHUD does not host them and reports
+  it in `hello` as `hotkeys` and as a `hotkeys` event), `HUDMenuHost.hostsHotkeys`.
+- App results in MacHUD's search bar: an app whose manifest has `search` answers the new
+  `search` verb (`router.searchHandler`) with rows that open a panel or run an action. New API:
+  `HUDSearchSpec`, `HUDSearchQuery`, `HUDSearchResult`, `HUDControlRouter.searchVerb`.
+- `HUDHotKey.canonical`, `sameChord(as:)`, `problem`, `none` and `isNone`; a hotkey's
+  `modifiers` may be left out when decoding.
+- The app template declares its shortcut and a palette entry as commands and tests that every
+  command is valid and answered.
+
 ### Fixed
+- The app template's settings table no longer splits before its last row, and its isolation
+  example sets `HUD_NO_ANNOUNCE=1`.
 - App bundles with helpers keep the Swift frameworks required by every executable.
 
 ## [0.5.3] - 2026-11-14
