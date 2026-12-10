@@ -86,9 +86,10 @@ The app and menu bar icons (`AppIcon.icns`, `MenuBarIcon.png`, `MenuBarIcon@2x.p
 | `__REPO_UPPER___HOME` | base directory for everything __PRODUCT__ writes (default `~/Library/Application Support/__PRODUCT__`) |
 | `__REPO_UPPER___SOCKET` | socket name (default `__REPO__`); the CLI honours it too |
 | `__REPO_UPPER___NO_HOTKEYS` | set to skip registering global hotkeys |
+| `HUD_NO_ANNOUNCE` | set to `1` so a test build or launch is not announced to a running MacHUD |
 
 ```sh
-__REPO_UPPER___HOME=$(mktemp -d) __REPO_UPPER___SOCKET=__REPO__-test __REPO_UPPER___NO_HOTKEYS=1 .build/debug/__PRODUCT__ &
+__REPO_UPPER___HOME=$(mktemp -d) __REPO_UPPER___SOCKET=__REPO__-test __REPO_UPPER___NO_HOTKEYS=1 HUD_NO_ANNOUNCE=1 .build/debug/__PRODUCT__ &
 __REPO_UPPER___SOCKET=__REPO__-test .build/debug/__PRODUCT__CLI hello
 ```
 

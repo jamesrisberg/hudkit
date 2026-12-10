@@ -42,7 +42,6 @@ in HUDKit's [docs/CONTRACT.md](../../hudkit/docs/CONTRACT.md); this page lists w
 |---|---|---|
 | `greeting` | string | `Hello from __PRODUCT__` |
 | `showCount` | bool | `true` |
-
 | `menuBar.consumed` | bool | `true`: hide the menu bar icon while MacHUD hosts the menu (served by HUDKit) |
 
 Stored in `<home>/preferences.json` (`menuBar.consumed` in `<home>/menubar.json`), where home is
