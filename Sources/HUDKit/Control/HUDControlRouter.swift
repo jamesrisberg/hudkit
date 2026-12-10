@@ -13,13 +13,18 @@ import AppKit
 /// | `menu` | → `{items:[{id, title, kind: item/separator/submenu, enabled, state: on/off/mixed, keyEquivalent?, modifiers?, items?}]}`, the app's status menu (`menuProvider`, see `HUDMenuBridge`); `{ok:false, error:"no menu"}` without a provider |
 /// | `menu-invoke` | `id=` (from `menu`) plus optional `title=` guard: replies, then performs the item on the main thread |
 /// | `widget` | `create/update/remove/list/sync/edit/reveal/schema` on the app's desktop widgets (`widgetHost`, see `HUDWidgetHost`); `{ok:false, error:"no widgets"}` without one |
+/// | `search` | `q= limit=` → `{results:[{id, title, subtitle?, kind?, image?, symbol?, panel? \| action? args?}]}`, rows for MacHUD's search bar (`searchHandler`, see `HUDSearchQuery`, `HUDSearchResult`); `{ok:false, error:"no search"}` without one |
 ///
 /// `menu` and `menu-invoke` are optional (`optionalVerbs`): `hello` lists them only when the
 /// app set `menuProvider`. `widget` likewise (`widgetVerb`): listed only when the app set
-/// `widgetHost`, whose user changes the router publishes as `widget` events. `hello` also
+/// `widgetHost`, whose user changes the router publishes as `widget` events. `search` likewise
+/// (`searchVerb`): listed only when the app set `searchHandler`. `hello` also
 /// carries `statusItem` (visibility and the host it follows) once the app attached a
 /// `HUDStatusItemPolicy`, and `settings` then serves the policy's `menuBar.consumed` opt-out
-/// alongside the host's own settings.
+/// alongside the host's own settings. Once the app attached `HUDCommandHotKeys`, `hello`
+/// carries `hotkeys` (whether MacHUD hosts the app's shortcuts and which the app holds), and
+/// every change of it is published as a `hotkeys` event: MacHUD's acknowledgement that the
+/// app has released its shortcuts.
 ///
 /// File drops: a panel whose manifest `capabilities` include `acceptsFileDrop`
 /// (`HUDDrop.capability`) gets files dropped on its MacHUD dock button as
@@ -56,6 +61,19 @@ public final class HUDControlRouter {
     public static let optionalVerbs = ["menu", "menu-invoke"]
     /// Served by every router, but only listed in `hello` when `widgetHost` is set.
     public static let widgetVerb = "widget"
+    /// Served by every router, but only listed in `hello` when `searchHandler` is set.
+    public static let searchVerb = "search"
+    /// The event `HUDCommandHotKeys` publishes when its state changes (the payload is
+    /// `hello`'s `hotkeys`).
+    public static let hotKeysEvent = "hotkeys"
+    /// Answers `search` with rows for MacHUD's search bar. Called on the main thread; call
+    /// `reply` exactly once, soon (MacHUD gives each app a short time budget and shows the rows
+    /// that arrive in time). The router drops rows with a `problem`, repeated ids and rows
+    /// past `query.limit`.
+    public var searchHandler: ((HUDSearchQuery, @escaping ([HUDSearchResult]) -> Void) -> Void)?
+    /// The app's fallback shortcuts, reported in `hello` (`hotkeys`); `HUDCommandHotKeys.attach`
+    /// sets it.
+    public var commandHotKeys: HUDCommandHotKeys?
     /// The app's desktop widgets, served by the `widget` verb. Setting it routes the host's
     /// user changes (`onEvent`) to subscribers as `{"event": "widget", ...}`.
     public var widgetHost: HUDWidgetHost? {
@@ -94,7 +112,7 @@ public final class HUDControlRouter {
             forName: HUDPanelWindow.activeSpaceDidSettleNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.publishState() }
         })
-        for verb in Self.requiredVerbs + Self.optionalVerbs + [Self.widgetVerb] where verb != "subscribe" {
+        for verb in Self.requiredVerbs + Self.optionalVerbs + [Self.widgetVerb, Self.searchVerb] where verb != "subscribe" {
             server.register(verb) { [weak self] args, done in
                 guard let self else { done(["ok": false, "error": "router gone"]); return }
                 self.handle(verb, args: args, done: done)
@@ -106,6 +124,12 @@ public final class HUDControlRouter {
     public func publishState() {
         guard let host else { return }
         server.publish("state", payload: ["panels": host.panelStates.map { HUDPanelHostDefaults.stateJSON($0, of: host) }])
+    }
+
+    /// Pushes the fallback shortcuts' state (`hotkeys` event) to subscribers.
+    public func publishHotKeys() {
+        guard let commandHotKeys else { return }
+        server.publish(Self.hotKeysEvent, payload: commandHotKeys.json)
     }
 
     /// Pushes a single panel's badge/status change (a `state` event restricted to that panel).
@@ -123,10 +147,12 @@ public final class HUDControlRouter {
                 var r: [String: Any] = ["ok": true, "hudkit": HUDKit.version,
                                         "panels": host.panelDescriptors.map(\.json),
                                         "verbs": Self.requiredVerbs + (menuProvider == nil ? [] : Self.optionalVerbs)
-                                            + (widgetHost == nil ? [] : [Self.widgetVerb])]
+                                            + (widgetHost == nil ? [] : [Self.widgetVerb])
+                                            + (searchHandler == nil ? [] : [Self.searchVerb])]
                 if let manifest { r["app"] = manifest.id; r["name"] = manifest.name }
                 if let appVersion { r["version"] = appVersion }
                 if let statusItemPolicy { r["statusItem"] = statusItemPolicy.json }
+                if let commandHotKeys { r["hotkeys"] = commandHotKeys.json }
                 done(r)
             case "state":
                 done(["ok": true, "panels": host.panelStates.map { HUDPanelHostDefaults.stateJSON($0, of: host) }])
@@ -211,6 +237,14 @@ public final class HUDControlRouter {
             case Self.widgetVerb:
                 guard let widgetHost else { throw HUDControlError.invalid("no widgets") }
                 done(widgetHost.handle(args))
+            case Self.searchVerb:
+                guard let searchHandler else { throw HUDControlError.invalid("no search") }
+                let query = try HUDSearchQuery(args: args)
+                searchHandler(query) { rows in
+                    var seen = Set<String>()
+                    let kept = rows.filter { $0.problem == nil && seen.insert($0.id).inserted }.prefix(query.limit)
+                    done(["ok": true, "results": kept.map(\.json)])
+                }
             case "quit":
                 done(["ok": true])
                 DispatchQueue.main.async { [weak host] in host?.quit() }

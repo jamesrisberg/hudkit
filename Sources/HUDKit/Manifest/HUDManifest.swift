@@ -7,8 +7,13 @@ import Foundation
 ///  "panels": [{"id": "portal", "title": "Portal", "symbol": "circle.dotted", "kind": "hover", "order": 1,
 ///              "defaultSize": [220, 220], "compactSize": [72, 72],
 ///              "capabilities": ["acceptsFileDrop"], "verbs": ["show", "hide", "toggle"],
-///              "settingsSchema": "settings.json"}]}
+///              "settingsSchema": "settings.json"}],
+///  "commands": [{"id": "toggle", "title": "Show Wormhole", "panel": "portal",
+///                "hotkey": {"key": "p", "modifiers": ["control", "option"]}}]}
 /// ```
+///
+/// `commands` (`HUDCommand`) and `search` (`HUDSearchSpec`) are read leniently: an entry that
+/// does not decode is left out and reported in `problems`, never failing the whole manifest.
 public struct HUDManifest: Codable, Equatable, Sendable {
     public static let fileName = "machud.json"
 
@@ -20,13 +25,27 @@ public struct HUDManifest: Codable, Equatable, Sendable {
     public var panels: [Panel]
     /// SF Symbol MacHUD shows for the app when its bundle icon is missing.
     public var iconName: String?
+    /// What the user can run from MacHUD's search bar and shortcuts (see `HUDCommand`).
+    public var commands: [HUDCommand]
+    /// Present when the app answers the `search` verb with rows for MacHUD's search bar.
+    public var search: HUDSearchSpec?
+    /// Entries of `commands` or `search` that did not decode (never encoded).
+    public var decodingProblems: [Problem]
 
-    public init(id: String, name: String, socket: String, panels: [Panel] = [], iconName: String? = nil) {
+    public init(id: String, name: String, socket: String, panels: [Panel] = [], iconName: String? = nil,
+                commands: [HUDCommand] = [], search: HUDSearchSpec? = nil) {
         self.id = id
         self.name = name
         self.socket = socket
         self.panels = panels
         self.iconName = iconName
+        self.commands = commands
+        self.search = search
+        self.decodingProblems = []
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, socket, panels, iconName, commands, search
     }
 
     public struct Panel: Codable, Equatable, Sendable {
@@ -148,6 +167,70 @@ public struct HUDManifest: Codable, Equatable, Sendable {
         socket = try c.decode(String.self, forKey: .socket)
         panels = try c.decodeIfPresent([Panel].self, forKey: .panels) ?? []
         iconName = try? c.decodeIfPresent(String.self, forKey: .iconName)
+        var problems: [Problem] = []
+        commands = []
+        if c.contains(.commands), (try? c.decodeNil(forKey: .commands)) != true {
+            if let entries = try? c.decode([Lossy].self, forKey: .commands) {
+                for (index, entry) in entries.enumerated() {
+                    switch entry.result {
+                    case .success(let command): commands.append(command)
+                    case .failure(let error):
+                        problems.append(Problem(command: nil, message: "commands[\(index)]: \(Self.describe(error, dropping: 2))"))
+                    }
+                }
+            } else {
+                problems.append(Problem(command: nil, message: "commands: must be an array"))
+            }
+        }
+        do {
+            search = try c.decodeIfPresent(HUDSearchSpec.self, forKey: .search)
+        } catch {
+            search = nil
+            problems.append(Problem(command: nil, message: "search: \(Self.describe(error, dropping: 1))"))
+        }
+        decodingProblems = problems
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(socket, forKey: .socket)
+        try c.encode(panels, forKey: .panels)
+        try c.encodeIfPresent(iconName, forKey: .iconName)
+        if !commands.isEmpty { try c.encode(commands, forKey: .commands) }
+        try c.encodeIfPresent(search, forKey: .search)
+    }
+
+    /// One `commands` element: decoding it always succeeds and keeps the element's own error.
+    private struct Lossy: Decodable {
+        let result: Result<HUDCommand, Error>
+        init(from decoder: Decoder) throws { result = Result { try HUDCommand(from: decoder) } }
+    }
+
+    /// A decoding error in a line: the key path below the first `dropping` keys and what was wrong.
+    static func describe(_ error: Error, dropping: Int) -> String {
+        func path(_ context: DecodingError.Context) -> String {
+            let keys = context.codingPath.dropFirst(dropping).map { $0.intValue.map(String.init) ?? $0.stringValue }
+            return keys.isEmpty ? "" : keys.joined(separator: ".") + ": "
+        }
+        switch error as? DecodingError {
+        case .typeMismatch(let type, let context)?: return "\(path(context))expected \(Self.typeName(type))"
+        case .valueNotFound(let type, let context)?: return "\(path(context))expected \(Self.typeName(type))"
+        case .keyNotFound(let key, let context)?: return "\(path(context))missing \(key.stringValue)"
+        case .dataCorrupted(let context)?: return "\(path(context))\(context.debugDescription)"
+        default: return "\(error)"
+        }
+    }
+
+    private static func typeName(_ type: Any.Type) -> String {
+        switch type {
+        case is String.Type: return "a string"
+        case is Bool.Type: return "true or false"
+        case is [String].Type, is [Any].Type: return "an array"
+        case is [String: Any].Type, is [String: String].Type: return "an object"
+        default: return "an object"
+        }
     }
 
     public func panel(id: String) -> Panel? { panels.first { $0.id == id } }

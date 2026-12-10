@@ -67,10 +67,12 @@ final class ControlRouterTests: XCTestCase {
 
     func testInstallRegistersRequiredVerbs() {
         router.install()
-        XCTAssertEqual(Set(server.commands), ["hello", "panel", "state", "settings", "action", "quit", "menu", "menu-invoke", "widget"])
+        XCTAssertEqual(Set(server.commands), ["hello", "panel", "state", "settings", "action", "quit", "menu", "menu-invoke", "widget",
+                                              "search"])
         XCTAssertEqual(HUDControlRouter.requiredVerbs, ["hello", "panel", "state", "subscribe", "settings", "action", "quit"])
         XCTAssertEqual(HUDControlRouter.optionalVerbs, ["menu", "menu-invoke"])
         XCTAssertEqual(HUDControlRouter.widgetVerb, "widget")
+        XCTAssertEqual(HUDControlRouter.searchVerb, "search")
     }
 
     func testHelloListsWidgetOnlyWithAWidgetHost() {
