@@ -31,8 +31,8 @@ public extension HUDManifest {
         public var description: String { problems.map(\.description).joined(separator: "; ") }
     }
 
-    /// The commands MacHUD offers and runs: those without a problem of their own, the first of
-    /// any repeated id, and none whose hotkey an earlier command already has.
+    /// The commands MacHUD offers and runs: those without a problem of their own, the first
+    /// valid one of any repeated id, and none whose hotkey an earlier valid command already has.
     var usableCommands: [HUDCommand] { checkedCommands.filter(\.problems.isEmpty).map(\.command) }
 
     /// The usable command with this id.
@@ -41,15 +41,17 @@ public extension HUDManifest {
     private var checkedCommands: [(command: HUDCommand, problems: [Problem])] {
         var ids = Set<String>()
         var chords: [HUDHotKey: String] = [:]
+        // Only a valid command claims its id and chord: a broken one never makes a good one unusable.
         return commands.map { command in
             var messages = command.problems(panels: panels)
-            if !ids.insert(command.id).inserted { messages.append("duplicate id") }
-            if let hotkey = command.hotkey, hotkey.problem == nil {
-                let chord = hotkey.canonical
-                if let owner = chords[chord] {
+            if messages.isEmpty {
+                if ids.contains(command.id) { messages.append("duplicate id") }
+                if let chord = command.hotkey?.canonical, let owner = chords[chord] {
                     messages.append("hotkey \(chord.display) is also \(owner)'s")
-                } else {
-                    chords[chord] = command.id
+                }
+                if messages.isEmpty {
+                    ids.insert(command.id)
+                    if let chord = command.hotkey?.canonical { chords[chord] = command.id }
                 }
             }
             return (command, messages.map { Problem(command: command.id, message: $0) })

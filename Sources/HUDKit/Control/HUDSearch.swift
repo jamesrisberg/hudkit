@@ -41,7 +41,7 @@ public struct HUDSearchQuery: Equatable, Sendable {
 ///
 /// ```json
 /// {"id": "pad-3", "title": "Groceries", "subtitle": "milk, eggs", "kind": "pad",
-///  "symbol": "note.text", "action": "open", "args": {"id": "3"}}
+///  "symbol": "note.text", "action": "open", "args": {"id": "3"}, "score": 0.8}
 /// ```
 public struct HUDSearchResult: Codable, Equatable, Sendable {
     /// Unique among the app's rows and stable across queries (MacHUD may remember picks by it).
@@ -61,9 +61,13 @@ public struct HUDSearchResult: Codable, Equatable, Sendable {
     /// The action opening the row runs.
     public var action: String?
     public var args: [String: String]
+    /// How well the row matches, from 0 to 1, so MacHUD can rank rows across apps. Rows without
+    /// one keep the app's order.
+    public var score: Double?
 
     public init(id: String, title: String, subtitle: String? = nil, kind: String? = nil, image: String? = nil,
-                symbol: String? = nil, panel: String? = nil, action: String? = nil, args: [String: String] = [:]) {
+                symbol: String? = nil, panel: String? = nil, action: String? = nil, args: [String: String] = [:],
+                score: Double? = nil) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
@@ -73,10 +77,11 @@ public struct HUDSearchResult: Codable, Equatable, Sendable {
         self.panel = panel
         self.action = action
         self.args = args
+        self.score = score
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, subtitle, kind, image, symbol, panel, action, args
+        case id, title, subtitle, kind, image, symbol, panel, action, args, score
     }
 
     public init(from decoder: Decoder) throws {
@@ -90,6 +95,7 @@ public struct HUDSearchResult: Codable, Equatable, Sendable {
         panel = try c.decodeIfPresent(String.self, forKey: .panel)
         action = try c.decodeIfPresent(String.self, forKey: .action)
         args = try c.decodeIfPresent([String: String].self, forKey: .args) ?? [:]
+        score = try c.decodeIfPresent(Double.self, forKey: .score)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -103,6 +109,7 @@ public struct HUDSearchResult: Codable, Equatable, Sendable {
         try c.encodeIfPresent(panel, forKey: .panel)
         try c.encodeIfPresent(action, forKey: .action)
         if !args.isEmpty { try c.encode(args, forKey: .args) }
+        try c.encodeIfPresent(score, forKey: .score)
     }
 
     /// The row as a JSON object, as `search` replies with it.
@@ -124,6 +131,7 @@ public struct HUDSearchResult: Codable, Equatable, Sendable {
         if hasPanel == hasAction { return hasPanel ? "has both a panel and an action" : "needs a panel or an action" }
         if !HUDCommand.reservedArgs.isDisjoint(with: args.keys) { return "args may not use name, phase or _" }
         if let image, !image.hasPrefix("/") { return "image must be an absolute path" }
+        if let score, !(0...1).contains(score) { return "score must be from 0 to 1" }
         return nil
     }
 

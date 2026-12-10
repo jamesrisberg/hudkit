@@ -14,14 +14,63 @@ import AppKit
 /// A press command runs `runner.run(id, origin: .hotkey)`; a hold command runs with
 /// `phase: .press` on key down and `phase: .release` on key up, exactly what MacHUD sends.
 ///
-/// The handoff: the app reports its state in `hello` (`hotkeys`) and publishes every change as a
-/// `hotkeys` event, `{"hosted": true, "registered": []}` once it has released its shortcuts.
-/// MacHUD registers a running app's shortcuts only after that acknowledgement: macOS lets two
-/// processes register the same chord, so MacHUD cannot tell from its own registration.
+/// The handoff: the app reports its state (`State`) in `hello` and `state` (`hotkeys`) and
+/// publishes every change as a `hotkeys` event; `State.hasReleased` once it has released its
+/// shortcuts. MacHUD registers a running app's shortcuts only after that acknowledgement:
+/// macOS lets two processes register the same chord, so MacHUD cannot tell from its own
+/// registration. A hold key that is down when the app hands its shortcuts over gets its
+/// `phase: .release` first, since its key-up will not reach the app.
 /// The fallback uses the manifest's defaults, not the user's changes in MacHUD.
 @MainActor
 public final class HUDCommandHotKeys {
     public static let pollInterval: TimeInterval = 5
+
+    /// `hello`'s and `state`'s `hotkeys`, and the `hotkeys` event's payload, typed for MacHUD.
+    public struct State: Codable, Equatable, Sendable {
+        /// MacHUD hosts the shortcuts.
+        public var hosted: Bool
+        /// False with `<REPO>_NO_HOTKEYS`: the app registers nothing.
+        public var enabled: Bool
+        /// Command ids whose shortcut the app holds.
+        public var registered: [String]
+        /// Command ids whose shortcut the app could not register.
+        public var failed: [String]
+        public var hostFile: String
+        /// The `host.json` the app last read, if any.
+        public var host: Host?
+
+        public struct Host: Codable, Equatable, Sendable {
+            public var pid: Int32
+            public var bundleID: String
+            public var hostsHotkeys: Bool
+            public var alive: Bool
+        }
+
+        public init(hosted: Bool, enabled: Bool, registered: [String], failed: [String], hostFile: String, host: Host? = nil) {
+            self.hosted = hosted
+            self.enabled = enabled
+            self.registered = registered
+            self.failed = failed
+            self.hostFile = hostFile
+            self.host = host
+        }
+
+        /// The acknowledgement MacHUD waits for: the app holds none of its command shortcuts
+        /// (it follows a host, or it registers nothing at all).
+        public var hasReleased: Bool { registered.isEmpty && (hosted || !enabled) }
+
+        /// Reads a `hotkeys` object or event (extra keys such as `event` are ignored).
+        public static func decode(_ object: [String: Any]) throws -> State {
+            try JSONDecoder().decode(State.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+
+        /// The `hotkeys` of a `hello` or `state` reply; nil when it has none (the app registers
+        /// its shortcuts itself) or it does not decode.
+        public init?(reply: [String: Any]) {
+            guard let object = reply["hotkeys"] as? [String: Any], let state = try? Self.decode(object) else { return nil }
+            self = state
+        }
+    }
 
     /// How shortcuts are registered: `HUDHotKeyCenter.shared` in an app, a fake in tests.
     public struct Registrar {
@@ -50,6 +99,8 @@ public final class HUDCommandHotKeys {
     private lazy var watch = HUDHostWatch(url: hostURL, pollInterval: Self.pollInterval) { [weak self] in self?.evaluate() }
     /// Command id → registration id.
     private var registrations: [String: UInt32] = [:]
+    /// Hold commands whose key is down (press sent, release not yet).
+    private var pressed: Set<String> = []
 
     /// What `host.json` said at the last check.
     public private(set) var host: HUDMenuHost?
@@ -69,7 +120,7 @@ public final class HUDCommandHotKeys {
     public static func attach(_ runner: HUDCommandRunner, enabled: Bool = true,
                               hostURL: URL = HUDMenuHost.defaultURL) -> HUDCommandHotKeys {
         let keys = HUDCommandHotKeys(runner: runner, enabled: enabled, hostURL: hostURL)
-        runner.router.commandHotKeys = keys
+        runner.router?.commandHotKeys = keys
         keys.start()
         return keys
     }
@@ -101,12 +152,12 @@ public final class HUDCommandHotKeys {
         if hosted || !enabled {
             releaseAll()
             failed = []
-        } else if registrations.isEmpty {
-            registerDefaults()
+        } else {
+            registerMissing()
         }
         watch.dependsOnHost = hosted
         if before != (isHosted, registered, failed) {
-            runner.router.publishHotKeys()
+            runner.router?.publishHotKeys()
             onChange?()
         }
     }
@@ -126,15 +177,21 @@ public final class HUDCommandHotKeys {
     /// Whether the liveness poll is running (only while hosted).
     public var isPolling: Bool { watch.isPolling }
 
-    private func registerDefaults() {
+    /// Registers every default not yet held (so a failed one is tried again at the next check).
+    private func registerMissing() {
         failed = []
-        for command in runner.commands {
+        for command in runner.commands where registrations[command.id] == nil {
             guard let hotkey = command.hotkey else { continue }
             let id = command.id
             let registration: UInt32?
             if command.trigger == .hold {
-                registration = registrar.register(hotkey, { [weak self] in self?.runner.run(id, phase: .press) },
-                                                  { [weak self] in self?.runner.run(id, phase: .release) })
+                registration = registrar.register(hotkey, { [weak self] in
+                    self?.pressed.insert(id)
+                    self?.runner.run(id, phase: .press)
+                }, { [weak self] in
+                    guard self?.pressed.remove(id) != nil else { return }
+                    self?.runner.run(id, phase: .release)
+                })
             } else {
                 registration = registrar.register(hotkey, { [weak self] in self?.runner.run(id, origin: .hotkey) }, nil)
             }
@@ -143,20 +200,25 @@ public final class HUDCommandHotKeys {
         registered = runner.commands.map(\.id).filter { registrations[$0] != nil }
     }
 
+    /// Ends any hold in progress (its key-up would not reach the app any more), then
+    /// unregisters everything.
     private func releaseAll() {
+        for id in runner.commands.map(\.id) where pressed.contains(id) { runner.run(id, phase: .release) }
+        pressed = []
         for registration in registrations.values { registrar.unregister(registration) }
         registrations = [:]
         registered = []
     }
 
-    /// `hello`'s `hotkeys` and the `hotkeys` event's payload.
+    /// The current state, as reported to MacHUD.
+    public var state: State {
+        State(hosted: isHosted, enabled: enabled, registered: registered, failed: failed, hostFile: hostURL.path,
+              host: host.map { State.Host(pid: $0.pid, bundleID: $0.bundleID, hostsHotkeys: $0.hostsHotkeys, alive: isAlive($0)) })
+    }
+
+    /// `state` as JSON: `hello`'s and `state`'s `hotkeys`, and the `hotkeys` event's payload.
     public var json: [String: Any] {
-        var d: [String: Any] = ["hosted": isHosted, "enabled": enabled, "registered": registered, "failed": failed,
-                                "hostFile": hostURL.path]
-        if let host {
-            d["host"] = ["pid": Int(host.pid), "bundleID": host.bundleID, "hostsHotkeys": host.hostsHotkeys,
-                         "alive": isAlive(host)]
-        }
-        return d
+        let data = (try? JSONEncoder().encode(state)) ?? Data()
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? ["hosted": isHosted]
     }
 }

@@ -7,14 +7,14 @@ final class CommandTests: XCTestCase {
     static let example = """
     {
       "id": "xyz.machud.tallyhud", "name": "TallyHUD", "socket": "tallyhud",
-      "panels": [{"id": "main", "title": "TallyHUD", "kind": "hover"},
+      "panels": [{"id": "main", "title": "TallyHUD", "kind": "hover", "verbs": ["frame", "reset", "say", "wheel"]},
                  {"id": "clock", "kind": "widget"}],
       "commands": [
         {"id": "toggle", "title": "Show TallyHUD", "panel": "main",
          "hotkey": {"key": "h", "modifiers": ["control", "option"]}},
         {"id": "reset", "title": "Reset the count", "help": "Sets the count back to zero.",
          "action": "reset", "args": {"to": "0"}, "confirm": true, "keywords": ["zero", "clear"]},
-        {"id": "say", "title": "Say something", "action": "say",
+        {"id": "say", "title": "Say something", "action": "say", "agents": false,
          "input": {"arg": "text", "placeholder": "What to say"}},
         {"id": "wheel", "title": "Quick wheel", "action": "wheel", "trigger": "hold", "palette": false,
          "hotkey": {"key": "g", "modifiers": ["control", "option"]}}
@@ -40,6 +40,7 @@ final class CommandTests: XCTestCase {
         XCTAssertEqual(toggle.trigger, .press, "press is the default")
         XCTAssertFalse(toggle.confirm)
         XCTAssertTrue(toggle.palette, "commands show in the palette by default")
+        XCTAssertTrue(toggle.agents, "agents (MCP) may list and run commands by default")
         XCTAssertEqual(toggle.args, [:])
         XCTAssertEqual(toggle.keywords, [])
 
@@ -51,6 +52,7 @@ final class CommandTests: XCTestCase {
         XCTAssertEqual(reset.keywords, ["zero", "clear"])
 
         XCTAssertEqual(m.command(id: "say")?.input, HUDCommand.Input(arg: "text", placeholder: "What to say"))
+        XCTAssertEqual(m.command(id: "say")?.agents, false)
         let wheel = try XCTUnwrap(m.command(id: "wheel"))
         XCTAssertEqual(wheel.trigger, .hold)
         XCTAssertFalse(wheel.palette)
@@ -75,6 +77,7 @@ final class CommandTests: XCTestCase {
         XCTAssertNil(command["palette"])
         XCTAssertNil(command["trigger"])
         XCTAssertNil(command["args"])
+        XCTAssertNil(command["agents"])
     }
 
     func testManifestWithoutCommandsKeepsWorking() throws {
@@ -115,7 +118,8 @@ final class CommandTests: XCTestCase {
 
     func testUnknownTriggerIsKeptButNotUsable() throws {
         let m = try manifest("""
-        {"id":"a.b","name":"A","socket":"a","commands":[{"id":"x","title":"X","action":"x","trigger":"double"}]}
+        {"id":"a.b","name":"A","socket":"a","panels":[{"id":"p","verbs":["x"]}],
+         "commands":[{"id":"x","title":"X","action":"x","trigger":"double"}]}
         """)
         XCTAssertEqual(m.commands.first?.trigger, .unknown("double"))
         XCTAssertEqual(try HUDManifest.decode(m.encoded()).commands.first?.trigger, .unknown("double"), "round-trips")
@@ -125,7 +129,8 @@ final class CommandTests: XCTestCase {
 
     // MARK: - Validation
 
-    private func problems(_ commands: [HUDCommand], panels: [HUDManifest.Panel] = [HUDManifest.Panel(id: "main", title: "Main", kind: .hover)])
+    private func problems(_ commands: [HUDCommand],
+                          panels: [HUDManifest.Panel] = [HUDManifest.Panel(id: "main", title: "Main", verbs: ["x"], kind: .hover)])
         -> [String] {
         HUDManifest(id: "a.b", name: "A", socket: "a", panels: panels, commands: commands).problems.map(\.description)
     }
@@ -168,6 +173,7 @@ final class CommandTests: XCTestCase {
         one(HUDCommand(id: "t", title: "T", panel: "main", hotkey: HUDHotKey(key: "a", modifiers: ctrlOpt), trigger: .hold, palette: false),
             "command t: a hold command needs an action")
         one(HUDCommand(id: "t", title: "T", action: "x", trigger: .hold, palette: false), "command t: a hold command needs a hotkey")
+        one(HUDCommand(id: "t", title: "T", action: "undeclared"), "command t: action undeclared is not in any panel's verbs")
         one(HUDCommand(id: "t", title: "T", action: "x", hotkey: HUDHotKey(key: "a", modifiers: ctrlOpt), trigger: .hold),
             "command t: a hold command is shortcut-only: set palette to false")
         XCTAssertEqual(problems([HUDCommand(id: "t", title: "T", action: "x", hotkey: HUDHotKey(key: "f13", modifiers: []))]),
@@ -179,7 +185,8 @@ final class CommandTests: XCTestCase {
     }
 
     func testDuplicatesMakeTheLaterCommandUnusable() {
-        let m = HUDManifest(id: "a.b", name: "A", socket: "a", panels: [HUDManifest.Panel(id: "main", title: "Main", kind: .hover)], commands: [
+        let m = HUDManifest(id: "a.b", name: "A", socket: "a",
+                            panels: [HUDManifest.Panel(id: "main", title: "Main", verbs: ["x", "y"], kind: .hover)], commands: [
             HUDCommand(id: "toggle", title: "Show", panel: "main", hotkey: HUDHotKey(key: "h", modifiers: ["control", "option"])),
             HUDCommand(id: "toggle", title: "Again", action: "x"),
             HUDCommand(id: "other", title: "Other", action: "y", hotkey: HUDHotKey(key: "H", modifiers: ["alt", "ctrl"])),
@@ -192,6 +199,17 @@ final class CommandTests: XCTestCase {
         XCTAssertThrowsError(try m.validate()) { error in
             XCTAssertTrue("\(error)".contains("duplicate id"), "\(error)")
         }
+    }
+
+    func testAnInvalidCommandClaimsNoIdOrChord() {
+        let chord = HUDHotKey(key: "h", modifiers: ["control", "option"])
+        let m = HUDManifest(id: "a.b", name: "A", socket: "a",
+                            panels: [HUDManifest.Panel(id: "main", title: "Main", verbs: ["x"], kind: .hover)], commands: [
+            HUDCommand(id: "toggle", title: "", panel: "main", hotkey: chord),
+            HUDCommand(id: "toggle", title: "Show", panel: "main", hotkey: chord),
+        ])
+        XCTAssertEqual(m.problems.map(\.description), ["command toggle: needs a title"])
+        XCTAssertEqual(m.usableCommands.map(\.title), ["Show"], "the valid command keeps its id and chord")
     }
 
     // MARK: - Requests
@@ -263,6 +281,12 @@ final class CommandTests: XCTestCase {
         XCTAssertEqual(HUDSearchResult(id: "x", title: "", action: "y").problem, "needs a title")
         XCTAssertEqual(HUDSearchResult(id: "x", title: "X").problem, "needs a panel or an action")
         XCTAssertEqual(HUDSearchResult(id: "x", title: "X", image: "thumb.png", action: "y").problem, "image must be an absolute path")
+        let scored = HUDSearchResult(id: "s", title: "S", action: "y", score: 0.75)
+        XCTAssertEqual(scored.json["score"] as? Double, 0.75)
+        XCTAssertEqual(try HUDSearchResult.decode(scored.json), scored)
+        XCTAssertNil(row.json["score"], "no score: the app's order stands")
+        XCTAssertEqual(HUDSearchResult(id: "s", title: "S", action: "y", score: 1.5).problem, "score must be from 0 to 1")
+        XCTAssertEqual(HUDSearchResult(id: "s", title: "S", action: "y", score: .nan).problem, "score must be from 0 to 1")
     }
 
     func testSearchQueryParsing() throws {

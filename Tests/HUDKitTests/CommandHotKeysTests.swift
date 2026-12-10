@@ -22,7 +22,8 @@ private final class CommandHost: HUDPanelHost {
 final class CommandHotKeysTests: XCTestCase {
     private static let ctrlOpt = ["control", "option"]
     private static let manifest = HUDManifest(id: "dev.test", name: "Test", socket: "test",
-                                              panels: [HUDManifest.Panel(id: "main", title: "Main", kind: .hover)], commands: [
+                                              panels: [HUDManifest.Panel(id: "main", title: "Main", verbs: ["reset", "wheel"],
+                                                                         kind: .hover)], commands: [
         HUDCommand(id: "toggle", title: "Show", panel: "main", hotkey: HUDHotKey(key: "t", modifiers: ctrlOpt)),
         HUDCommand(id: "reset", title: "Reset", action: "reset", args: ["to": "0"]),
         HUDCommand(id: "wheel", title: "Wheel", action: "wheel", hotkey: HUDHotKey(key: "g", modifiers: ctrlOpt),
@@ -157,6 +158,79 @@ final class CommandHotKeysTests: XCTestCase {
         XCTAssertEqual(keys.registered, ["toggle", "wheel"])
         XCTAssertEqual(held.count, 2, "re-evaluating never registers twice")
         XCTAssertEqual(changes, 5)
+    }
+
+    func testAHeldKeyIsReleasedBeforeTheHandoff() throws {
+        let keys = makeHotKeys()
+        keys.evaluate()
+        press("g")
+        XCTAssertEqual(host.actions.map { $0.1["phase"] }, ["press"])
+        alive = [4242]
+        try writeHost()
+        keys.evaluate()
+        XCTAssertEqual(host.actions.map { $0.1["phase"] }, ["press", "release"],
+                       "the wheel closes: its key-up will go to MacHUD, not to the app")
+        keys.evaluate()
+        XCTAssertEqual(host.actions.count, 2, "released once")
+
+        // Released normally: nothing more to send at a handoff.
+        alive = []
+        keys.evaluate()
+        press("g")
+        release("g")
+        alive = [4242]
+        keys.evaluate()
+        XCTAssertEqual(host.actions.map { $0.1["phase"] }, ["press", "release", "press", "release"])
+    }
+
+    func testAFailedRegistrationIsRetried() {
+        refuse = ["g"]
+        let keys = makeHotKeys()
+        keys.evaluate()
+        XCTAssertEqual(keys.failed, ["wheel"])
+        refuse = []
+        keys.evaluate()
+        XCTAssertEqual(keys.registered, ["toggle", "wheel"])
+        XCTAssertEqual(keys.failed, [])
+        XCTAssertEqual(held.count, 2, "the one already held is not registered again")
+    }
+
+    func testTypedState() throws {
+        let keys = makeHotKeys()
+        router.commandHotKeys = keys
+        keys.evaluate()
+        XCTAssertNil(HUDCommandHotKeys.State(reply: ["ok": true]), "no hotkeys: the app registers its own")
+        var state = try XCTUnwrap(HUDCommandHotKeys.State(reply: call("hello")))
+        XCTAssertEqual(state, keys.state)
+        XCTAssertFalse(state.hasReleased)
+        XCTAssertEqual(state.registered, ["toggle", "wheel"])
+        alive = [4242]
+        try writeHost()
+        keys.evaluate()
+        state = try XCTUnwrap(HUDCommandHotKeys.State(reply: call("state")), "state carries it too")
+        XCTAssertTrue(state.hasReleased)
+        XCTAssertEqual(state.host?.pid, 4242)
+        // An event line decodes the same way (its extra "event" key is ignored).
+        var event = keys.json
+        event["event"] = "hotkeys"
+        XCTAssertEqual(try HUDCommandHotKeys.State.decode(event), state)
+        XCTAssertThrowsError(try HUDCommandHotKeys.State.decode(["hosted": "yes"]))
+    }
+
+    func testNoRetainCycle() {
+        weak var weakRouter: HUDControlRouter?
+        weak var weakKeys: HUDCommandHotKeys?
+        autoreleasepool {
+            let r = HUDControlRouter(host: host, server: server, manifest: Self.manifest)
+            let keys = HUDCommandHotKeys(runner: HUDCommandRunner(router: r), hostURL: hostURL, ownPID: 1,
+                                         isAlive: { _ in false },
+                                         registrar: .init(register: { _, _, _ in 1 }, unregister: { _ in }))
+            r.commandHotKeys = keys
+            weakRouter = r
+            weakKeys = keys
+        }
+        XCTAssertNil(weakRouter)
+        XCTAssertNil(weakKeys)
     }
 
     func testDisabledNeverRegistersAndReportsFailures() throws {

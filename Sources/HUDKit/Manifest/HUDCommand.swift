@@ -44,12 +44,16 @@ public struct HUDCommand: Codable, Equatable, Sendable {
     public var confirm: Bool
     /// Whether the search bar offers it (false: shortcut only).
     public var palette: Bool
+    /// Whether agents may list and run it through MacHUD's MCP tools (false: never offered to
+    /// them, e.g. a command that types into a shell).
+    public var agents: Bool
     /// Extra words the search bar matches besides the title and the app's name.
     public var keywords: [String]
 
     public init(id: String, title: String, help: String? = nil, panel: String? = nil, action: String? = nil,
                 args: [String: String] = [:], input: Input? = nil, hotkey: HUDHotKey? = nil,
-                trigger: Trigger = .press, confirm: Bool = false, palette: Bool = true, keywords: [String] = []) {
+                trigger: Trigger = .press, confirm: Bool = false, palette: Bool = true, agents: Bool = true,
+                keywords: [String] = []) {
         self.id = id
         self.title = title
         self.help = help
@@ -61,6 +65,7 @@ public struct HUDCommand: Codable, Equatable, Sendable {
         self.trigger = trigger
         self.confirm = confirm
         self.palette = palette
+        self.agents = agents
         self.keywords = keywords
     }
 
@@ -178,7 +183,7 @@ public struct HUDCommand: Codable, Equatable, Sendable {
     // MARK: - Codable (defaults are left out when encoding)
 
     enum CodingKeys: String, CodingKey {
-        case id, title, help, panel, action, args, input, hotkey, trigger, confirm, palette, keywords
+        case id, title, help, panel, action, args, input, hotkey, trigger, confirm, palette, agents, keywords
     }
 
     public init(from decoder: Decoder) throws {
@@ -194,6 +199,7 @@ public struct HUDCommand: Codable, Equatable, Sendable {
         trigger = try c.decodeIfPresent(Trigger.self, forKey: .trigger) ?? .press
         confirm = try c.decodeIfPresent(Bool.self, forKey: .confirm) ?? false
         palette = try c.decodeIfPresent(Bool.self, forKey: .palette) ?? true
+        agents = try c.decodeIfPresent(Bool.self, forKey: .agents) ?? true
         keywords = try c.decodeIfPresent([String].self, forKey: .keywords) ?? []
     }
 
@@ -210,6 +216,7 @@ public struct HUDCommand: Codable, Equatable, Sendable {
         if trigger != .press { try c.encode(trigger, forKey: .trigger) }
         if confirm { try c.encode(true, forKey: .confirm) }
         if !palette { try c.encode(false, forKey: .palette) }
+        if !agents { try c.encode(false, forKey: .agents) }
         if !keywords.isEmpty { try c.encode(keywords, forKey: .keywords) }
     }
 
@@ -221,8 +228,9 @@ public struct HUDCommand: Codable, Equatable, Sendable {
 
     // MARK: - Validation
 
-    /// What is wrong with the command on its own (`panels` are the manifest's, to check a
-    /// `panel` against its dock panels). Duplicates are the manifest's to find.
+    /// What is wrong with the command on its own (`panels` are the manifest's: a `panel` must be
+    /// one of its dock panels, and an `action` must be in some panel's `verbs`, the static
+    /// declaration that the app answers it). Duplicates are the manifest's to find.
     public func problems(panels: [HUDManifest.Panel]) -> [String] {
         var out: [String] = []
         if id.range(of: #"^[a-z0-9][a-z0-9-]*$"#, options: .regularExpression) == nil {
@@ -238,7 +246,8 @@ public struct HUDCommand: Codable, Equatable, Sendable {
             if !panels.contains(where: { $0.id == p && $0.kind.isDockKind }) { out.append("no dock panel \(p)") }
             if !args.isEmpty { out.append("a panel command takes no args") }
             if input != nil { out.append("a panel command takes no input") }
-        case (nil, _?):
+        case (nil, let a?):
+            if !panels.contains(where: { $0.verbs.contains(a) }) { out.append("action \(a) is not in any panel's verbs") }
             if !Self.reservedArgs.isDisjoint(with: args.keys) { out.append("args may not use name, phase or _") }
         }
         if let input {

@@ -12,7 +12,8 @@ import Foundation
 /// ```
 @MainActor
 public final class HUDCommandRunner {
-    public let router: HUDControlRouter
+    /// Weak: the router owns `HUDCommandHotKeys`, which owns the runner.
+    public private(set) weak var router: HUDControlRouter?
     /// The usable commands of the manifest (`HUDManifest.usableCommands`).
     public let commands: [HUDCommand]
 
@@ -32,6 +33,7 @@ public final class HUDCommandRunner {
             if response["ok"] as? Bool != true { NSLog("HUDKit: command %@ failed: %@", id, "\(response["error"] ?? response)") }
         }
         guard let command = command(id) else { reply(["ok": false, "error": "no command \(id)"]); return }
+        guard let router else { reply(["ok": false, "error": "router gone"]); return }
         do {
             let request = try command.request(origin: origin, input: input, phase: phase)
             router.handle(request.verb, args: request.args, done: reply)

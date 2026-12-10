@@ -6,7 +6,7 @@ import AppKit
 /// |---|---|
 /// | `hello` | → `{hudkit, app, name, version?, panels:[...], verbs}` (`hudkit` is the contract version, `version` the app's, `verbs` always `requiredVerbs`) |
 /// | `panel` | `id=` plus `action=show/hide/toggle/frame/mode` (or the sub-verb as a bare flag, `panel show id=x`); `frame` takes `x y w h`; `mode` takes `mode=compact/full/parked` or the bare mode, plus optional `edge=left/right/top/bottom` and `peek=` for `parked`; `show`/`toggle` take optional `from=<edge> anchor=x,y,w,h reason=hover/click/summon`, `hide` takes `to=<edge>` (plus `anchor`/`reason`), all passed to `showPanel/hidePanel/togglePanel(_:options:)` (see `HUDPanelTransition`) |
-/// | `state` | → `{panels:[{id, visible, mode, badge?, status?, onActiveSpace?}]}` (`onActiveSpace`: see `HUDPanelHostDefaults.onActiveSpace`) |
+/// | `state` | → `{panels:[{id, visible, mode, badge?, status?, onActiveSpace?}], hotkeys?}` (`onActiveSpace`: see `HUDPanelHostDefaults.onActiveSpace`; `hotkeys` as in `hello`) |
 /// | `settings` | `get [key=]` / `set k=v ...` (values the host's schema describes are validated against it first) / `schema` (→ `{schema}`, see `HUDSettingsSchema`) |
 /// | `action` | `action <verb> [k=v…]` (bare verb, recorded as `_` by the CLI parser) or `name=<verb>`, plus payload args |
 /// | `quit` | replies, then `host.quit()` |
@@ -21,8 +21,8 @@ import AppKit
 /// (`searchVerb`): listed only when the app set `searchHandler`. `hello` also
 /// carries `statusItem` (visibility and the host it follows) once the app attached a
 /// `HUDStatusItemPolicy`, and `settings` then serves the policy's `menuBar.consumed` opt-out
-/// alongside the host's own settings. Once the app attached `HUDCommandHotKeys`, `hello`
-/// carries `hotkeys` (whether MacHUD hosts the app's shortcuts and which the app holds), and
+/// alongside the host's own settings. Once the app attached `HUDCommandHotKeys`, `hello` and
+/// `state` carry `hotkeys` (whether MacHUD hosts the app's shortcuts and which the app holds), and
 /// every change of it is published as a `hotkeys` event: MacHUD's acknowledgement that the
 /// app has released its shortcuts.
 ///
@@ -71,8 +71,8 @@ public final class HUDControlRouter {
     /// that arrive in time). The router drops rows with a `problem`, repeated ids and rows
     /// past `query.limit`.
     public var searchHandler: ((HUDSearchQuery, @escaping ([HUDSearchResult]) -> Void) -> Void)?
-    /// The app's fallback shortcuts, reported in `hello` (`hotkeys`); `HUDCommandHotKeys.attach`
-    /// sets it.
+    /// The app's fallback shortcuts, reported in `hello` and `state` (`hotkeys`);
+    /// `HUDCommandHotKeys.attach` sets it.
     public var commandHotKeys: HUDCommandHotKeys?
     /// The app's desktop widgets, served by the `widget` verb. Setting it routes the host's
     /// user changes (`onEvent`) to subscribers as `{"event": "widget", ...}`.
@@ -155,7 +155,9 @@ public final class HUDControlRouter {
                 if let commandHotKeys { r["hotkeys"] = commandHotKeys.json }
                 done(r)
             case "state":
-                done(["ok": true, "panels": host.panelStates.map { HUDPanelHostDefaults.stateJSON($0, of: host) }])
+                var r: [String: Any] = ["ok": true, "panels": host.panelStates.map { HUDPanelHostDefaults.stateJSON($0, of: host) }]
+                if let commandHotKeys { r["hotkeys"] = commandHotKeys.json }
+                done(r)
             case "panel":
                 try handlePanel(host, args: args, done: done)
             case "settings":
