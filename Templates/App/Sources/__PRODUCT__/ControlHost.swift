@@ -8,6 +8,7 @@ import __PRODUCT__Kit
 @MainActor
 final class ControlHost: HUDPanelHost {
     nonisolated static let panelID = "main"
+    /// The actions `performAction` handles; every command's action is one of them (ManifestTests).
     static let actions = ["say", "show", "hide", "toggle"]
 
     /// Used when running outside a bundle (`swift run`, tests); mirrors Resources/machud.json.
