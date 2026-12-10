@@ -30,7 +30,7 @@ Settle these before writing code; ask the user when the request does not say.
 | Commands | what the user runs from MacHUD's search bar and shortcuts: the manifest's `commands`, each a panel toggle or an action ([4.4](#44-the-manifest)) | `toggle`, `bump`, `reset` (confirm) |
 | Settings | what the user can change in MacHUD's settings window | `defaultStep` |
 | File drops | does the dock button accept files? (`acceptsFileDrop`) | yes |
-| Default shortcut | a command's `hotkey` in the manifest, never registered in code: MacHUD registers it and lets the user change it, and clashes are refused there, but the default is what a user gets first and what the app uses on its own, so pick an unused one. Family defaults: ⌃⌥Space, ⌃⌥D, ⌃⌥W, ⌃⌥B (MacHUD), ⌃⌥N and ⌃⌥⇧V (Scratch), ⌃⌥V and ⌃⌥G (Stash), ⌥/ (Sift), ⌃⌥F (ffmpegHUD), ⌃⌥I (magickHUD), ⌃⌥S (serversHUD), ⌃⌥P (Wormhole), ⌃⌥A (ASCIIHUD), ⌃⌥C (calHUD), ⌃⌥U (UsageHUD), ⌃⌥⇧R (rigHUD); ⌃⌥M is reserved; ⌃⌥T is proposed for termHUD. MacHUD's Shortcuts page shows the live set | ⌃⌥H (the template's) |
+| Default shortcut | a command's `hotkey` in the manifest, never registered in code: MacHUD registers it and lets the user change it, and clashes are refused there, but the default is what a user gets first and what the app uses on its own, so pick an unused one. Family defaults: ⌃⌥Space, ⌃⌥D, ⌃⌥W, ⌃⌥B (MacHUD), ⌃⌥N and ⌃⌥⇧V (Scratch), ⌃⌥V and ⌃⌥G (Stash), ⌥/ (Sift), ⌃⌥F (ffmpegHUD), ⌃⌥I (magickHUD), ⌃⌥S (serversHUD), ⌃⌥P (Wormhole), ⌃⌥A (ASCIIHUD), ⌃⌥C (calHUD), ⌃⌥U (UsageHUD), ⌃⌥⇧R (rigHUD); ⌃⌥M and ⌃⌥T are reserved. MacHUD's Shortcuts page shows the live set | ⌃⌥H (the template's) |
 | Dock order | `order` in the manifest; family hover apps use 1-5 | `90` |
 
 ## 1. Prerequisites
@@ -445,9 +445,13 @@ app already has: `panel` toggles that panel, `action` sends `action name=<action
 scanning a list ("Bump the tally", not "bump"); mark destructive ones `confirm`; give a default
 `hotkey` only to the one or two commands worth a key, never to a `confirm` or `input` command.
 A wheel or other hold-to-use UI is a `"trigger": "hold"` action with `"palette": false`: its
-action gets `phase=press` and `phase=release`. In `builtinManifest` the same commands are
-`HUDCommand(...)` values. `ManifestTests.testCommandsAreValidAndAnswered` (from the template)
-validates them (`manifest.validate()`) and runs each through the router; keep it.
+action gets `phase=press` and `phase=release` (ignore a release with no press before it). A
+command's `action` must also be in the panel's `verbs`. Mark a command `"agents": false` when an
+MCP client must never run it (it types into a shell, sends something on the user's behalf). In
+`builtinManifest` the same commands are `HUDCommand(...)` values.
+`ManifestTests.testCommandsAreValidAndHandled` (from the template) validates them
+(`manifest.validate()`) and checks each action is in `ControlHost.actions`, without running any
+(a real command may act on the user's Mac); keep it, and keep `ControlHost.actions` complete.
 
 Rows from the app's own content in the search bar (pads, snippets, images) are `"search": {}` in
 the manifest plus `router.searchHandler` ([CONTRACT.md](CONTRACT.md#app-search-results)):
@@ -1264,8 +1268,8 @@ user's MacHUD again. Never set `MACHUD_SOCKET` to `/tmp/machud-$(id -u).sock` (t
 - [ ] Every `kind: widget` panel has a registered view, `router.widgetHost` is set before the
       socket starts, and a widget snapshot was inspected.
 - [ ] `HUDEditMenu.install` if there is any text input.
-- [ ] Every shortcut and palette entry is a manifest command; `validate()` passes; each command is
-      answered (`testCommandsAreValidAndAnswered`); default hotkeys unused by siblings;
+- [ ] Every shortcut and palette entry is a manifest command; `validate()` passes; each command's
+      action is handled (`testCommandsAreValidAndHandled`); default hotkeys unused by siblings;
       `HUDCommandHotKeys` attached; `searchHandler` set exactly when the manifest has `search`.
 - [ ] `router.menuProvider` set and `HUDStatusItemPolicy` attached; `<repo> menu` lists the menu.
 - [ ] CLI `--help` lists every shorthand; `docs/CONTRACT.md`, README tables and `CHANGELOG.md`
