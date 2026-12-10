@@ -27,6 +27,10 @@ the `__REPO__` command onto your PATH and launches it.
 |---|---|
 | Control-Option-H | show or hide the panel |
 
+That is the default. While MacHUD runs it owns the shortcut (change it on MacHUD's Shortcuts
+page); on its own __PRODUCT__ registers the default itself. MacHUD's search bar also offers
+"Show __PRODUCT__" and "Say something in __PRODUCT__".
+
 The menu bar icon (sparkles) does the same and has Quit; while MacHUD runs the icon hides and
 MacHUD shows this menu in its own (turn `menuBar.consumed` off to keep the icon). In the MacHUD dock, hover the button to
 see the panel. __PRODUCT__ takes no drops (a panel that does lists `acceptsFileDrop` in its manifest

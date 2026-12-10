@@ -16,7 +16,14 @@ final class ControlHost: HUDPanelHost {
                           defaultSize: HUDSize(PanelController.size),
                           verbs: ["show", "hide", "toggle", "frame", "say"],
                           settingsSchema: "settings.json", kind: .hover, order: 90),
-    ], iconName: "sparkles")
+    ], iconName: "sparkles", commands: [
+        // The default shortcut: MacHUD registers it (the user can change it there); the app
+        // registers it itself only while MacHUD does not (HUDCommandHotKeys in AppDelegate).
+        HUDCommand(id: "toggle", title: "Show __PRODUCT__", panel: panelID,
+                   hotkey: HUDHotKey(key: "h", modifiers: ["control", "option"])),
+        HUDCommand(id: "say", title: "Say something in __PRODUCT__", action: "say",
+                   input: HUDCommand.Input(arg: "text", placeholder: "What to say"), keywords: ["message", "greeting"]),
+    ])
 
     let manifest: HUDManifest
     let server: HUDSocketServer

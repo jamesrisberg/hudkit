@@ -29,6 +29,25 @@ final class ManifestTests: XCTestCase {
         XCTAssertEqual(ControlHost.builtinManifest, try manifest())
     }
 
+    /// Every command is valid (HUDKit's rules: ids, one panel or action, hotkeys) and runs:
+    /// its request reaches code that answers it.
+    @MainActor
+    func testCommandsAreValidAndAnswered() throws {
+        let manifest = try manifest()
+        try manifest.validate()
+        XCTAssertEqual(manifest.usableCommands.count, manifest.commands.count)
+        let model = AppModel(settingsURL: nil)
+        let host = ControlHost(model: model, panel: PanelController(model: model),
+                               socketPath: NSTemporaryDirectory() + "unused-\(UUID().uuidString).sock")
+        for command in manifest.usableCommands {
+            let request = try command.request(origin: .palette, input: command.input == nil ? nil : "test",
+                                              phase: command.trigger == .hold ? .release : nil)
+            var reply: [String: Any] = [:]
+            host.router.handle(request.verb, args: request.args) { reply = $0 }
+            XCTAssertEqual(reply["ok"] as? Bool, true, "command \(command.id): \(reply)")
+        }
+    }
+
     func testSettingsSchemaMatchesAppSettings() throws {
         let name = try XCTUnwrap(try manifest().panels.first?.settingsSchema)
         let data = try Data(contentsOf: resources.appendingPathComponent(name))

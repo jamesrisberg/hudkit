@@ -36,6 +36,20 @@ in HUDKit's [docs/CONTRACT.md](../../hudkit/docs/CONTRACT.md); this page lists w
 | `quit` | | replies, then quits (the socket file is removed) |
 | `help` | | lists the registered commands |
 
+## Commands
+
+The manifest's `commands`, offered in MacHUD's search bar and on its Shortcuts page (see
+HUDKit's CONTRACT.md, Commands):
+
+| Id | Title | Runs | Default shortcut |
+|---|---|---|---|
+| `toggle` | Show __PRODUCT__ | panel `main` | ⌃⌥H |
+| `say` | Say something in __PRODUCT__ | `action say`, input `text` | none |
+
+While MacHUD hosts shortcuts (`host.json` `hostsHotkeys`) it registers ⌃⌥H itself; otherwise
+`HUDCommandHotKeys` registers the defaults (not with `__REPO_UPPER___NO_HOTKEYS`). `hello` reports
+which in `hotkeys`.
+
 ## Settings
 
 | Key | Type | Default |
