@@ -7,8 +7,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: PanelController!
     private var control: ControlHost!
     private var statusItem: NSStatusItem!
-    /// Pick a combination no sibling app uses (see the MacHUD apps' READMEs).
-    static let toggleHotKey = HUDHotKey(key: "h", modifiers: ["control", "option"])
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A menu bar app has no main menu, so without this ⌘C/⌘V/⌘X/⌘A/⌘Z do nothing in text fields.
@@ -29,11 +27,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // <home>/menubar.json, so it follows __REPO_UPPER___HOME.
             control.router.menuProvider = { [weak self] in self?.statusItem.menu }
             HUDStatusItemPolicy.attach(statusItem, appID: control.manifest.id, store: .home(AppEnvironment.baseDirectory))
-            if AppEnvironment.hotKeysEnabled {
-                if HUDHotKeyCenter.shared.register(Self.toggleHotKey, onPress: { [weak self] in self?.panel.toggle() }) == nil {
-                    NSLog("__PRODUCT__: %@ is taken by another app", Self.toggleHotKey.display)
-                }
-            }
+            // Shortcuts are the manifest's `commands`. MacHUD registers them while it runs; on
+            // its own the app registers their defaults and runs them through its router.
+            HUDCommandHotKeys.attach(HUDCommandRunner(router: control.router), enabled: AppEnvironment.hotKeysEnabled)
         }
 
         // `--snapshot <path.png>`: show the panel, write a PNG of it once it settles, and quit.

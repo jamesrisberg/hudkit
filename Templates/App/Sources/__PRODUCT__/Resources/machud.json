@@ -14,5 +14,20 @@
       "verbs": ["show", "hide", "toggle", "frame", "say"],
       "settingsSchema": "settings.json"
     }
+  ],
+  "commands": [
+    {
+      "id": "toggle",
+      "title": "Show __PRODUCT__",
+      "panel": "main",
+      "hotkey": {"key": "h", "modifiers": ["control", "option"]}
+    },
+    {
+      "id": "say",
+      "title": "Say something in __PRODUCT__",
+      "action": "say",
+      "input": {"arg": "text", "placeholder": "What to say"},
+      "keywords": ["message", "greeting"]
+    }
   ]
 }

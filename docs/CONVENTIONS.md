@@ -338,7 +338,8 @@ WIDGETHUD_HOME=/tmp/widgethud-test WIDGETHUD_SOCKET=widgethud-test WIDGETHUD_NO_
   build/widgetHUD.app/Contents/MacOS/widgetHUD --snapshot /tmp/widgethud.png
 ```
 
-Then: pick the panel's symbol, `order` and hotkey (unused by siblings), draw the icon glyph
+Then: pick the panel's symbol, `order` and default shortcut (a command `hotkey` in the manifest,
+unused by siblings; AGENT-GUIDE section 0), draw the icon glyph
 (`Icons/<repo>.svg`, then `hud-icon.sh`), replace `AppSettings` and
 `say` with the real model and actions, and keep `docs/CONTRACT.md`, the README tables and the
 manifest test in step as verbs and settings change. [AGENT-GUIDE.md](AGENT-GUIDE.md) walks

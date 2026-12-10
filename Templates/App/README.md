@@ -27,6 +27,10 @@ the `__REPO__` command onto your PATH and launches it.
 |---|---|
 | Control-Option-H | show or hide the panel |
 
+That is the default. While MacHUD runs it owns the shortcut (change it on MacHUD's Shortcuts
+page); on its own __PRODUCT__ registers the default itself. MacHUD's search bar also offers
+"Show __PRODUCT__" and "Say something in __PRODUCT__".
+
 The menu bar icon (sparkles) does the same and has Quit; while MacHUD runs the icon hides and
 MacHUD shows this menu in its own (turn `menuBar.consumed` off to keep the icon). In the MacHUD dock, hover the button to
 see the panel. __PRODUCT__ takes no drops (a panel that does lists `acceptsFileDrop` in its manifest
@@ -86,9 +90,10 @@ The app and menu bar icons (`AppIcon.icns`, `MenuBarIcon.png`, `MenuBarIcon@2x.p
 | `__REPO_UPPER___HOME` | base directory for everything __PRODUCT__ writes (default `~/Library/Application Support/__PRODUCT__`) |
 | `__REPO_UPPER___SOCKET` | socket name (default `__REPO__`); the CLI honours it too |
 | `__REPO_UPPER___NO_HOTKEYS` | set to skip registering global hotkeys |
+| `HUD_NO_ANNOUNCE` | set to `1` so a test build or launch is not announced to a running MacHUD |
 
 ```sh
-__REPO_UPPER___HOME=$(mktemp -d) __REPO_UPPER___SOCKET=__REPO__-test __REPO_UPPER___NO_HOTKEYS=1 .build/debug/__PRODUCT__ &
+__REPO_UPPER___HOME=$(mktemp -d) __REPO_UPPER___SOCKET=__REPO__-test __REPO_UPPER___NO_HOTKEYS=1 HUD_NO_ANNOUNCE=1 .build/debug/__PRODUCT__ &
 __REPO_UPPER___SOCKET=__REPO__-test .build/debug/__PRODUCT__CLI hello
 ```
 
