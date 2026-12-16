@@ -341,12 +341,17 @@ public struct CustomWakeTrainer: Sendable {
         var posClips: [[Float]] = []
         posClips.reserveCapacity(totalPos)
         var posDone = 0
+        var firstPosError: Error?
         for voice in voices {
             for speed in speeds {
                 try Task.checkCancellation()
-                if let audio = try? await synthesizer.synthesize16k(text: cleanPhrase, voice: voice, speed: speed),
-                   !audio.isEmpty {
-                    posClips.append(audio)
+                do {
+                    let audio = try await synthesizer.synthesize16k(text: cleanPhrase, voice: voice, speed: speed)
+                    if !audio.isEmpty { posClips.append(audio) }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    if firstPosError == nil { firstPosError = error }
                 }
                 posDone += 1
                 let frac = 0.02 + 0.26 * (Double(posDone) / Double(max(1, totalPos)))
@@ -355,7 +360,10 @@ public struct CustomWakeTrainer: Sendable {
                     message: "Synthesizing wake phrase (\(posDone)/\(totalPos))…"))
             }
         }
-        guard !posClips.isEmpty else { throw Failure.insufficientTrainingData }
+        if posClips.isEmpty {
+            if let firstPosError { throw firstPosError }
+            throw Failure.insufficientTrainingData
+        }
 
         let savedEnrollments = store.loadEnrollmentSamples(forID: modelID)
         let allEnrollments = savedEnrollments + extraEnrollments
@@ -373,9 +381,13 @@ public struct CustomWakeTrainer: Sendable {
         hardClips.reserveCapacity(hardPairs.count)
         for (idx, item) in hardPairs.enumerated() {
             try Task.checkCancellation()
-            if let audio = try? await synthesizer.synthesize16k(text: item.text, voice: item.voice, speed: item.speed),
-               !audio.isEmpty {
-                hardClips.append(audio)
+            do {
+                let audio = try await synthesizer.synthesize16k(text: item.text, voice: item.voice, speed: item.speed)
+                if !audio.isEmpty { hardClips.append(audio) }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Skip an individual failing negative utterance and keep going.
             }
             let frac = 0.28 + 0.17 * (Double(idx + 1) / Double(max(1, hardPairs.count)))
             onProgress(.init(
@@ -505,9 +517,13 @@ public struct CustomWakeTrainer: Sendable {
             try Task.checkCancellation()
             let voice = voices[idx % voices.count]
             let speed: Float = [0.90, 1.00, 1.12][idx % 3]
-            if let audio = try? await synthesizer.synthesize16k(text: sentence, voice: voice, speed: speed),
-               !audio.isEmpty {
-                speechClips.append(audio)
+            do {
+                let audio = try await synthesizer.synthesize16k(text: sentence, voice: voice, speed: speed)
+                if !audio.isEmpty { speechClips.append(audio) }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Skip an individual failing negative sentence and keep going.
             }
             let frac = 0.45 + 0.10 * (Double(idx + 1) / Double(max(1, sentences.count)))
             onProgress(.init(
@@ -585,12 +601,18 @@ public struct CustomWakeTrainer: Sendable {
     }
 
     static func loadWindowCache(from url: URL, expectedDim: Int) -> [[Float]]? {
-        guard let data = try? Data(contentsOf: url), data.count >= 12,
+        guard expectedDim > 0,
+              let data = try? Data(contentsOf: url), data.count >= 12,
               Array(data.prefix(4)) == cacheMagic
         else { return nil }
-        let count = data.subdata(in: 4..<8).withUnsafeBytes { Int(UInt32(littleEndian: $0.load(as: UInt32.self))) }
-        let dim = data.subdata(in: 8..<12).withUnsafeBytes { Int(UInt32(littleEndian: $0.load(as: UInt32.self))) }
-        guard dim == expectedDim, count > 0, data.count == 12 + count * dim * 4 else { return nil }
+        let countU32 = data.subdata(in: 4..<8).withUnsafeBytes { UInt32(littleEndian: $0.load(as: UInt32.self)) }
+        let dimU32 = data.subdata(in: 8..<12).withUnsafeBytes { UInt32(littleEndian: $0.load(as: UInt32.self)) }
+        guard let count = Int(exactly: countU32), let dim = Int(exactly: dimU32),
+              dim == expectedDim, count > 0 else { return nil }
+        let (floats, o1) = count.multipliedReportingOverflow(by: dim)
+        let (payloadBytes, o2) = floats.multipliedReportingOverflow(by: 4)
+        let (expectedTotal, o3) = 12.addingReportingOverflow(payloadBytes)
+        guard !(o1 || o2 || o3), data.count == expectedTotal else { return nil }
         var rows: [[Float]] = []
         rows.reserveCapacity(count)
         data.withUnsafeBytes { raw in

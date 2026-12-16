@@ -122,26 +122,39 @@ public struct WakeMLPWeights: Equatable, Sendable {
         guard data.count >= 8, Array(data.prefix(4)) == magic else {
             throw Failure.corruptFile("bad magic header")
         }
-        let headerLen = data.subdata(in: 4..<8).withUnsafeBytes {
-            Int(UInt32(littleEndian: $0.load(as: UInt32.self)))
+        let headerLenU32 = data.subdata(in: 4..<8).withUnsafeBytes {
+            UInt32(littleEndian: $0.load(as: UInt32.self))
         }
-        guard headerLen > 0, 8 + headerLen <= data.count else {
+        guard headerLenU32 > 0, headerLenU32 <= 1_048_576 else {
+            throw Failure.corruptFile("invalid header length")
+        }
+        let headerLen = Int(headerLenU32)
+        let (payloadOffset, headerOverflow) = 8.addingReportingOverflow(headerLen)
+        guard !headerOverflow, payloadOffset <= data.count else {
             throw Failure.corruptFile("truncated header")
         }
         let header: Header
         do {
-            header = try JSONDecoder().decode(Header.self, from: data.subdata(in: 8..<(8 + headerLen)))
+            header = try JSONDecoder().decode(Header.self, from: data.subdata(in: 8..<payloadOffset))
         } catch {
             throw Failure.corruptFile("invalid header JSON")
         }
-        guard header.version == formatVersion, header.inputDim > 0, header.hiddenDim > 0 else {
-            throw Failure.corruptFile("unsupported version \(header.version)")
+        guard header.version == formatVersion,
+              header.inputDim > 0, header.inputDim <= 65_536,
+              header.hiddenDim > 0, header.hiddenDim <= 4_096 else {
+            throw Failure.corruptFile("unsupported version or dimensions")
         }
         let h = header.hiddenDim
         let d = header.inputDim
-        let expectedFloats = h * d + h + h + h + h * h + h + h + h + h + 1
-        let payloadOffset = 8 + headerLen
-        guard data.count == payloadOffset + expectedFloats * 4 else {
+        let (hd, o1) = h.multipliedReportingOverflow(by: d)
+        let (hh, o2) = h.multipliedReportingOverflow(by: h)
+        let (h7, o3) = h.multipliedReportingOverflow(by: 7)
+        let (s1, o4) = hd.addingReportingOverflow(hh)
+        let (s2, o5) = s1.addingReportingOverflow(h7)
+        let (expectedFloats, o6) = s2.addingReportingOverflow(1)
+        let (payloadBytes, o7) = expectedFloats.multipliedReportingOverflow(by: 4)
+        let (expectedTotal, o8) = payloadOffset.addingReportingOverflow(payloadBytes)
+        guard !(o1 || o2 || o3 || o4 || o5 || o6 || o7 || o8), data.count == expectedTotal else {
             throw Failure.corruptFile("unexpected payload size")
         }
         var cursor = payloadOffset
@@ -186,7 +199,8 @@ public struct WakeMLPWeights: Equatable, Sendable {
 
 /// Pure-Swift + Accelerate (`vDSP`) forward pass for `WakeMLPWeights`. Scores a single
 /// 1536-element feature window in under 0.05 ms on Apple Silicon with zero allocations per call.
-public final class WakeMLPScorer: @unchecked Sendable {
+/// Not thread-safe on its own; callers serialize access (for example, inside `NativeWakeEngine`).
+public final class WakeMLPScorer {
     public let weights: WakeMLPWeights
     private var h1: [Float]
     private var h2: [Float]
@@ -270,7 +284,11 @@ public actor NativeWakeEngine: WakeScoringEngine {
     private let scorer: WakeMLPScorer
 
     public init(featuresDirectory: URL, weights: WakeMLPWeights) throws {
-        let frames = weights.inputDim / WakeFeaturePipeline.embeddingSize
+        let embSize = WakeFeaturePipeline.embeddingSize
+        guard weights.inputDim > 0, weights.inputDim % embSize == 0 else {
+            throw WakeMLPWeights.Failure.invalidDimensions
+        }
+        let frames = weights.inputDim / embSize
         self.pipeline = try WakeFeaturePipeline(directory: featuresDirectory, featureFrames: frames)
         self.scorer = WakeMLPScorer(weights: weights)
     }

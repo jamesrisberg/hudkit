@@ -125,6 +125,38 @@ struct WakeMLPScorerTests {
         #expect(acc.isFinite)
         #expect(elapsedMs < 2.0, "per-frame scoring took \(elapsedMs) ms")
     }
+
+    @Test func rejectsCorruptOverflowHeadersAndNonMultipleInputDim() throws {
+        // 1. Huge header length that would overflow or exceed cap
+        var hugeHeader = Data("WAKE".utf8)
+        var len = UInt32.max.littleEndian
+        withUnsafeBytes(of: &len) { hugeHeader.append(contentsOf: $0) }
+        #expect(throws: WakeMLPWeights.Failure.self) {
+            _ = try WakeMLPWeights.decode(from: hugeHeader)
+        }
+
+        // 2. JSON header with absurd dimensions that would overflow Int multiplication
+        let badJSON = #"{"version":1,"phrase":"Hey","inputDim":1000000000,"hiddenDim":1000000000,"recommendedThreshold":0.7}"#
+        var badDimData = Data("WAKE".utf8)
+        var jsonLen = UInt32(badJSON.utf8.count).littleEndian
+        withUnsafeBytes(of: &jsonLen) { badDimData.append(contentsOf: $0) }
+        badDimData.append(contentsOf: badJSON.utf8)
+        #expect(throws: WakeMLPWeights.Failure.self) {
+            _ = try WakeMLPWeights.decode(from: badDimData)
+        }
+
+        // 3. NativeWakeEngine rejects inputDim not divisible by embeddingSize (96)
+        let oddWeights = try WakeMLPWeights(
+            phrase: "Hey Lantern", inputDim: 100, hiddenDim: 4,
+            fc1Weight: [Float](repeating: 0, count: 400), fc1Bias: [Float](repeating: 0, count: 4),
+            ln1Weight: [Float](repeating: 1, count: 4), ln1Bias: [Float](repeating: 0, count: 4),
+            fc2Weight: [Float](repeating: 0, count: 16), fc2Bias: [Float](repeating: 0, count: 4),
+            ln2Weight: [Float](repeating: 1, count: 4), ln2Bias: [Float](repeating: 0, count: 4),
+            fc3Weight: [Float](repeating: 0, count: 4), fc3Bias: 0)
+        #expect(throws: WakeMLPWeights.Failure.self) {
+            _ = try NativeWakeEngine(featuresDirectory: FileManager.default.temporaryDirectory, weights: oddWeights)
+        }
+    }
 }
 
 struct CustomWakeStoreTests {
@@ -142,6 +174,10 @@ struct CustomWakeStoreTests {
         let wav2 = try store.saveEnrollment(samples: clip, id: id, phrase: "Hey Lantern")
         #expect(FileManager.default.fileExists(atPath: wav1.path))
         #expect(FileManager.default.fileExists(atPath: wav2.path))
+        let dirAttrs = try FileManager.default.attributesOfItem(atPath: store.enrollmentsDirectory(forID: id).path)
+        let fileAttrs = try FileManager.default.attributesOfItem(atPath: wav1.path)
+        #expect((dirAttrs[.posixPermissions] as? NSNumber)?.intValue == 0o700)
+        #expect((fileAttrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
         #expect(store.listEnrollments(forID: id).count == 2)
         let preTrain = try #require(store.loadRecord(id: id))
         #expect(!preTrain.trained)
@@ -189,6 +225,36 @@ struct CustomWakeStoreTests {
         try Data("a".utf8).write(to: jarvisDir.appendingPathComponent(WakeModels.melspectrogramFile))
         try Data("b".utf8).write(to: jarvisDir.appendingPathComponent(WakeModels.embeddingFile))
         #expect(WakeModels.resolvedFeaturesDirectory(in: root) == jarvisDir)
+    }
+
+    @Test func rejectsTraversalAndInvalidModelIDsWithoutTouchingExistingModels() throws {
+        let root = try temporaryDirectory("custom-wake-traversal")
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+        let store = CustomWakeStore(modelsRoot: root)
+
+        let clip = (0..<1600).map { Float(sin(Double($0) * 0.1)) * 0.2 }
+        _ = try store.saveEnrollment(samples: clip, id: "custom", phrase: "Hey Custom")
+        _ = try store.saveEnrollment(samples: clip, id: "hey-computer", phrase: "Hey Computer", isPreset: true)
+
+        let badIDs = ["", ".", "..", "../", "../hey-computer", "../hey-jarvis", "../../etc", "a/b", "a\\b", ".hidden", "Upper"]
+        for bad in badIDs {
+            #expect(!CustomWakeStore.isValidID(bad), "should reject \(bad)")
+            #expect(store.loadRecord(id: bad) == nil)
+            #expect(store.listEnrollments(forID: bad).isEmpty)
+            #expect(throws: CustomWakeStore.Failure.self) {
+                try store.deleteModel(forID: bad)
+            }
+            #expect(throws: CustomWakeStore.Failure.self) {
+                try store.deleteEnrollments(forID: bad)
+            }
+            #expect(throws: CustomWakeStore.Failure.self) {
+                _ = try store.saveEnrollment(samples: clip, id: bad, phrase: "Hey Lantern")
+            }
+        }
+
+        // Neither `custom` nor `hey-computer` was touched by any traversal attempt.
+        #expect(store.loadRecord(id: "custom")?.enrollmentCount == 1)
+        #expect(store.loadRecord(id: "hey-computer")?.enrollmentCount == 1)
     }
 }
 
@@ -343,6 +409,49 @@ struct CustomWakeTrainerTests {
         await #expect(throws: CancellationError.self) {
             _ = try await task.value
         }
+    }
+
+    @Test func rethrowsCancellationAndUnderlyingSynthesisErrorAndRejectsOverflowCache() async throws {
+        struct Boom: Error, Equatable {}
+        struct FailingSynth: WakeSpeechSynthesizing {
+            let error: Error
+            func synthesize16k(text: String, voice: String, speed: Float) async throws -> [Float] {
+                throw error
+            }
+        }
+
+        let root = try temporaryDirectory("wake-trainer-errors")
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+        let store = CustomWakeStore(modelsRoot: root)
+        let config = CustomWakeTrainer.Configuration(
+            voices: ["af_heart"], speeds: [1.0], positiveAugmentations: 1,
+            hardNegativeAugmentations: 1, hiddenDim: 4, pass1Epochs: 1, pass2Epochs: 1)
+
+        let cancelTrainer = CustomWakeTrainer(
+            synthesizer: FailingSynth(error: CancellationError()),
+            extractor: FakeExtractor(), store: store, configuration: config,
+            headTrainer: FakeHeadTrainer { _, _ in })
+        await #expect(throws: CancellationError.self) {
+            _ = try await cancelTrainer.train(phrase: "Hey Lantern")
+        }
+
+        let boomTrainer = CustomWakeTrainer(
+            synthesizer: FailingSynth(error: Boom()),
+            extractor: FakeExtractor(), store: store, configuration: config,
+            headTrainer: FakeHeadTrainer { _, _ in })
+        await #expect(throws: Boom.self) {
+            _ = try await boomTrainer.train(phrase: "Hey Lantern")
+        }
+
+        // Overflowing window cache header is rejected cleanly.
+        let badCacheURL = root.appendingPathComponent("bad-cache.bin")
+        var data = Data("WNEG".utf8)
+        var count = UInt32.max.littleEndian
+        var dim = UInt32(1536).littleEndian
+        withUnsafeBytes(of: &count) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: &dim) { data.append(contentsOf: $0) }
+        try data.write(to: badCacheURL)
+        #expect(CustomWakeTrainer.loadWindowCache(from: badCacheURL, expectedDim: 1536) == nil)
     }
 
     @Test(.enabled(

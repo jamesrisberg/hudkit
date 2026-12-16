@@ -7,7 +7,8 @@ import OnnxRuntimeBindings
 ///
 /// Reused by `OpenWakeWordEngine` (ONNX classifiers), `NativeWakeEngine` (Accelerate MLP
 /// classifiers), and `CustomWakeTrainer` (offline feature extraction during on-Mac training).
-public final class WakeFeaturePipeline: @unchecked Sendable {
+/// Not thread-safe on its own; callers serialize access inside an actor.
+public final class WakeFeaturePipeline {
     public enum Failure: LocalizedError {
         case missingModel(String), badOutput(String)
         public var errorDescription: String? {
