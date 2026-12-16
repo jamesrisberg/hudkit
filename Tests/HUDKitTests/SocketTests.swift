@@ -269,6 +269,26 @@ final class SocketTests: XCTestCase {
         XCTAssertEqual(HUDSocketClient.parseArguments(["id=dock", "show", "expr=a=b"]),
                        ["id": "dock", "show": "1", "expr": "a=b", "_": "show"])
     }
+
+    func testListenerAndAcceptedSocketsSetCloseOnExec() throws {
+        XCTAssertFalse(server.listenerFileDescriptors.isEmpty)
+        for fd in server.listenerFileDescriptors {
+            let flags = fcntl(fd, F_GETFD)
+            XCTAssertNotEqual(flags, -1)
+            XCTAssertNotEqual(flags & FD_CLOEXEC, 0, "listener fd \(fd) must have FD_CLOEXEC set")
+        }
+
+        let sub = try HUDSocketClient(path: server.path, timeout: 5).subscribe(onEvent: { _ in })
+        defer { sub.cancel() }
+        let deadline = Date().addingTimeInterval(5)
+        while server.subscriberFileDescriptors.isEmpty && Date() < deadline { usleep(10_000) }
+        XCTAssertEqual(server.subscriberFileDescriptors.count, 1)
+        for fd in server.subscriberFileDescriptors {
+            let flags = fcntl(fd, F_GETFD)
+            XCTAssertNotEqual(flags, -1)
+            XCTAssertNotEqual(flags & FD_CLOEXEC, 0, "accepted client fd \(fd) must have FD_CLOEXEC set")
+        }
+    }
 }
 
 private final class Received: @unchecked Sendable {

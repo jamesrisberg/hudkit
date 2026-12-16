@@ -84,6 +84,15 @@ open class HUDSocketServer {
         return handlers.keys.sorted()
     }
 
+    /// Open listening file descriptors, exposed internally for tests.
+    var listenerFileDescriptors: [Int32] { listeners.map(\.fd) }
+
+    /// Open subscriber (accepted client) file descriptors, exposed internally for tests.
+    var subscriberFileDescriptors: [Int32] {
+        subscribersLock.lock(); defer { subscribersLock.unlock() }
+        return Array(subscribers.keys)
+    }
+
     public var isRunning: Bool { !listeners.isEmpty }
 
     /// Binds and listens on every path. Any stale socket file at a path is replaced.
@@ -111,6 +120,7 @@ open class HUDSocketServer {
         guard FileManager.default.fileExists(atPath: path), var addr = HUDSocket.address(for: path) else { return false }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         defer { close(fd) }
         let len = socklen_t(MemoryLayout<sockaddr_un>.size)
         let rc = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, len) } }
@@ -129,6 +139,7 @@ open class HUDSocketServer {
         unlink(path)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { NSLog("%@: socket() failed", logName); return false }
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         let len = socklen_t(MemoryLayout<sockaddr_un>.size)
         let bound = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, len) } }
         guard bound == 0, Darwin.listen(fd, 16) == 0 else {
@@ -198,6 +209,7 @@ open class HUDSocketServer {
     private func acceptOne(_ listenFD: Int32) {
         let client = accept(listenFD, nil, nil)
         guard client >= 0 else { return }
+        _ = fcntl(client, F_SETFD, FD_CLOEXEC)
         HUDSocket.noSigPipe(client)
         ioQueue.async { [weak self] in
             guard let self else { close(client); return }

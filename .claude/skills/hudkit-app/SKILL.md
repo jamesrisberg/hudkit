@@ -23,7 +23,7 @@ HUDKit is at `~/dev/hudkit`; apps are sibling repos (`~/dev/<repo>`) that depend
    settings, file drops, commands (what MacHUD's search bar and shortcuts run) and an unused
    default shortcut (AGENT-GUIDE section 0). Ask the user if unclear.
 2. **Scaffold**: `~/dev/hudkit/scripts/hud-new-app.sh <repo> <Product>`, then
-   `cd ~/dev/<repo> && swift test && ./build.sh debug`. The generated app is already compliant.
+   `cd ~/dev/<repo> && swift test && HUD_NO_ANNOUNCE=1 ./build.sh debug`. The generated app is already compliant.
 3. **Logic in the Kit** (`Sources/<Product>Kit`, Foundation only) with XCTest tests.
 4. **Manifest** `Sources/<Product>/Resources/machud.json` and `ControlHost.builtinManifest`
    stay identical; keep `"frame"` in `verbs`; `kind` matches the window behaviour.
