@@ -30,7 +30,7 @@ Settle these before writing code; ask the user when the request does not say.
 | Commands | what the user runs from MacHUD's search bar and shortcuts: the manifest's `commands`, each a panel toggle or an action ([4.4](#44-the-manifest)) | `toggle`, `bump`, `reset` (confirm) |
 | Settings | what the user can change in MacHUD's settings window | `defaultStep` |
 | File drops | does the dock button accept files? (`acceptsFileDrop`) | yes |
-| Default shortcut | a command's `hotkey` in the manifest, never registered in code: MacHUD registers it and lets the user change it, and clashes are refused there, but the default is what a user gets first and what the app uses on its own, so pick an unused one. Family defaults: ⌃⌥Space, ⌃⌥D, ⌃⌥W, ⌃⌥B (MacHUD), ⌃⌥N and ⌃⌥⇧V (Scratch), ⌃⌥V and ⌃⌥G (Stash), ⌥/ (Sift), ⌃⌥F (ffmpegHUD), ⌃⌥I (magickHUD), ⌃⌥S (serversHUD), ⌃⌥P (Wormhole), ⌃⌥A (ASCIIHUD), ⌃⌥C (calHUD), ⌃⌥U (UsageHUD), ⌃⌥⇧R (rigHUD); ⌃⌥M and ⌃⌥T are reserved. MacHUD's Shortcuts page shows the live set | ⌃⌥H (the template's) |
+| Default shortcut | a command's `hotkey` in the manifest, never registered in code: MacHUD registers it and lets the user change it, and clashes are refused there, but the default is what a user gets first and what the app uses on its own, so pick an unused one. Family defaults: ⌃⌥Space, ⌃⌥D, ⌃⌥W, ⌃⌥B (MacHUD), ⌃⌥N and ⌃⌥⇧V (Scratch), ⌃⌥V and ⌃⌥G (Stash), ⌥/ (Sift), ⌃⌥F (ffmpegHUD), ⌃⌥I (magickHUD), ⌃⌥S (serversHUD), ⌃⌥P (Wormhole), ⌃⌥C (calHUD), ⌃⌥U (UsageHUD), ⌃⌥T (termHUD), ⌃⌥⇧R (rigHUD); ⌃⌥M is reserved. MacHUD's Shortcuts page shows the live set | ⌃⌥H (the template's) |
 | Dock order | `order` in the manifest; family hover apps use 1-5 | `90` |
 
 ## 1. Prerequisites
