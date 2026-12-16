@@ -205,10 +205,112 @@ struct CustomWakeStoreTests {
         #expect(afterDeleteRecordings.enrollmentCount == 0)
         #expect(try store.loadWeights(forID: id) == weights)
 
-        // Delete entire custom model
+        // Delete entire custom model (bundled preset remains available).
         try store.deleteModel(forID: id)
         #expect(store.loadRecord(id: id) == nil)
-        #expect(store.listRecords().isEmpty)
+        #expect(!store.listRecords().contains { $0.id == id })
+        #expect(store.listRecords().map(\.id) == [WakeModels.heyComputerID])
+    }
+
+    @Test func bundledHeyComputerPresetLoadsDecodesAndScoresWhenLocalFolderMissing() async throws {
+        let root = try temporaryDirectory("bundled-hey-computer")
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+        let store = CustomWakeStore(modelsRoot: root)
+
+        #expect(!FileManager.default.fileExists(atPath: store.modelDirectory(forID: WakeModels.heyComputerID).path))
+        #expect(store.hasBundledPreset(forID: WakeModels.heyComputerID))
+        #expect(!store.hasLocalWeights(forID: WakeModels.heyComputerID))
+        let bundledWeightsURL = try #require(CustomWakeStore.bundledPresetWeightsURL(forID: WakeModels.heyComputerID))
+        #expect(FileManager.default.fileExists(atPath: bundledWeightsURL.path))
+        #expect(bundledWeightsURL.path.contains(CustomWakeStore.resourceBundleName))
+        #expect(store.resolvedWeightsURL(forID: WakeModels.heyComputerID) == bundledWeightsURL)
+
+        let listed = store.listRecords()
+        let record = try #require(listed.first { $0.id == WakeModels.heyComputerID })
+        #expect(record.phrase == WakeModels.heyComputerPhrase)
+        #expect(record.isPreset)
+        #expect(record.trained)
+        #expect(record.enrollmentCount == 0)
+        #expect(abs(record.recommendedThreshold - 0.70) < 1e-6)
+        #expect(store.trainedRecord(forPhrase: "hey, computer!")?.id == WakeModels.heyComputerID)
+
+        let weights = try store.loadWeights(forID: WakeModels.heyComputerID)
+        #expect(weights.phrase == WakeModels.heyComputerPhrase)
+        #expect(weights.inputDim == WakeMLPWeights.defaultInputDim)
+        #expect(weights.hiddenDim == 64)
+        #expect(abs(weights.recommendedThreshold - 0.70) < 1e-6)
+
+        let scorer = WakeMLPScorer(weights: weights)
+        let silenceScore = scorer.score([Float](repeating: 0, count: weights.inputDim))
+        #expect(silenceScore.isFinite)
+        #expect(silenceScore >= 0 && silenceScore <= 1)
+
+        // Score through NativeWakeEngine when shared openWakeWord feature ONNX files are available locally.
+        let macHUDModels = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/MacHUD/Voice/Models", isDirectory: true)
+        if let featuresDir = environmentDirectory("VOICEKIT_WAKE_MODELS")
+            ?? WakeModels.resolvedFeaturesDirectory(in: macHUDModels)
+        {
+            let engine = try NativeWakeEngine(featuresDirectory: featuresDir, weightsURL: bundledWeightsURL)
+            try await engine.reset()
+            let silenceFrame = [Float](repeating: 0, count: NativeWakeEngine.frameSamples)
+            var peak: Float = 0
+            for _ in 0..<24 {
+                let s = try await engine.score(silenceFrame)
+                #expect(s.isFinite && s >= 0 && s <= 1)
+                peak = max(peak, s)
+            }
+            #expect(peak < 0.5, "silence should not trigger Hey Computer (peak=\(peak))")
+        }
+    }
+
+    @Test func localRetrainedOverrideTakesPrecedenceOverBundledPreset() throws {
+        let root = try temporaryDirectory("hey-computer-override")
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+        let store = CustomWakeStore(modelsRoot: root)
+        let id = WakeModels.heyComputerID
+
+        let bundledURL = try #require(store.resolvedWeightsURL(forID: id))
+        #expect(bundledURL != store.weightsURL(forID: id))
+        #expect(!store.hasLocalWeights(forID: id))
+
+        // Saving an enrolment clip before retraining keeps Hey Computer trained (backed by bundled weights).
+        let clip = (0..<16_000).map { Float(sin(2 * Double.pi * 440 * Double($0) / 16_000)) * 0.25 }
+        _ = try store.saveEnrollment(samples: clip, id: id, phrase: WakeModels.heyComputerPhrase, isPreset: true)
+        let withClip = try #require(store.loadRecord(id: id))
+        #expect(withClip.trained)
+        #expect(withClip.isPreset)
+        #expect(withClip.enrollmentCount == 1)
+        #expect(store.resolvedWeightsURL(forID: id) == bundledURL)
+
+        // Deleting recordings without a local override returns cleanly to the bundled preset.
+        try store.deleteEnrollments(forID: id)
+        let afterClipDelete = try #require(store.loadRecord(id: id))
+        #expect(afterClipDelete.trained)
+        #expect(afterClipDelete.enrollmentCount == 0)
+        #expect(store.resolvedWeightsURL(forID: id) == bundledURL)
+
+        // Saving locally retrained weights overrides the bundled preset.
+        let h = 4
+        let d = WakeMLPWeights.defaultInputDim
+        let localWeights = try WakeMLPWeights(
+            phrase: WakeModels.heyComputerPhrase,
+            inputDim: d,
+            hiddenDim: h,
+            recommendedThreshold: 0.77,
+            fc1Weight: [Float](repeating: 0.02, count: h * d), fc1Bias: [Float](repeating: 0, count: h),
+            ln1Weight: [Float](repeating: 1, count: h), ln1Bias: [Float](repeating: 0, count: h),
+            fc2Weight: [Float](repeating: 0.02, count: h * h), fc2Bias: [Float](repeating: 0, count: h),
+            ln2Weight: [Float](repeating: 1, count: h), ln2Bias: [Float](repeating: 0, count: h),
+            fc3Weight: [Float](repeating: 0.05, count: h), fc3Bias: -0.2)
+        let saved = try store.saveTrainedModel(
+            id: id, phrase: WakeModels.heyComputerPhrase, isPreset: true, weights: localWeights)
+        #expect(saved.trained)
+        #expect(saved.isPreset)
+        #expect(store.hasLocalWeights(forID: id))
+        #expect(store.resolvedWeightsURL(forID: id) == store.weightsURL(forID: id))
+        #expect(try store.loadWeights(forID: id) == localWeights)
+        #expect(abs((store.loadRecord(id: id)?.recommendedThreshold ?? 0) - 0.77) < 1e-6)
     }
 
     @Test func wakeModelsResolvesSharedFeaturesAndAccurateLicenceNotice() throws {

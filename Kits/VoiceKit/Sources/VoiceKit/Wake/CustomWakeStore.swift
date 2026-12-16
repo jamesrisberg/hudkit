@@ -55,6 +55,8 @@ public struct CustomWakeStore: Sendable {
     public static let weightsFilename = "weights.bin"
     public static let enrollmentsFolderName = "enrollments"
     public static let sharedNegativesFilename = ".shared-negatives-v1.bin"
+    public static let resourceBundleName = "VoiceKit_VoiceKit.bundle"
+    public static let bundledPresetIDs: [String] = [WakeModels.heyComputerID]
     public static let maximumIDLength = 64
 
     public let root: URL
@@ -109,34 +111,99 @@ public struct CustomWakeStore: Sendable {
         customRoot.appendingPathComponent(Self.sharedNegativesFilename)
     }
 
-    /// Lists all records in `customRoot` (trained or holding enrolment clips), sorted with
-    /// presets first and then alphabetically by phrase.
+    /// Directory containing a bundled preset's `weights.bin` (and `metadata.json`), or `nil`
+    /// when `id` has no bundled preset. Uses a non-trapping lookup across `VoiceKit_VoiceKit.bundle`
+    /// and the source checkout so callers never crash if the bundle is absent.
+    public static func bundledPresetDirectory(forID id: String) -> URL? {
+        guard isValidID(id) else { return nil }
+        let fm = FileManager.default
+        for root in bundledResourceDirectories() {
+            let dir = root.appendingPathComponent(id, isDirectory: true)
+            if fm.fileExists(atPath: dir.appendingPathComponent(weightsFilename).path) {
+                return dir
+            }
+        }
+        return nil
+    }
+
+    /// Bundled `weights.bin` for `id`, if VoiceKit ships a preset for it.
+    public static func bundledPresetWeightsURL(forID id: String) -> URL? {
+        bundledPresetDirectory(forID: id)?.appendingPathComponent(weightsFilename)
+    }
+
+    /// Bundled `metadata.json` for `id`, if VoiceKit ships a preset for it.
+    public static func bundledPresetMetadataURL(forID id: String) -> URL? {
+        guard let dir = bundledPresetDirectory(forID: id) else { return nil }
+        let url = dir.appendingPathComponent(metadataFilename)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// True when the user has locally trained/retrained weights on disk under `customRoot`.
+    public func hasLocalWeights(forID id: String) -> Bool {
+        Self.isValidID(id) && FileManager.default.fileExists(atPath: weightsURL(forID: id).path)
+    }
+
+    /// True when VoiceKit ships bundled preset weights for `id`.
+    public func hasBundledPreset(forID id: String) -> Bool {
+        Self.bundledPresetWeightsURL(forID: id) != nil
+    }
+
+    /// Effective weights URL for `id`: locally trained weights take precedence over any bundled preset.
+    public func resolvedWeightsURL(forID id: String) -> URL? {
+        guard Self.isValidID(id) else { return nil }
+        let local = weightsURL(forID: id)
+        if FileManager.default.fileExists(atPath: local.path) {
+            return local
+        }
+        return Self.bundledPresetWeightsURL(forID: id)
+    }
+
+    /// Lists all records in `customRoot` merged with any bundled presets (local records take
+    /// precedence by id), sorted with presets first and then alphabetically by phrase.
     public func listRecords() -> [CustomWakeRecord] {
         let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(
+        var byID: [String: CustomWakeRecord] = [:]
+        if let entries = try? fm.contentsOfDirectory(
             at: customRoot, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
-        ) else { return [] }
-        var records: [CustomWakeRecord] = []
-        for url in entries {
-            guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
-            let candidateID = url.lastPathComponent
-            guard Self.isValidID(candidateID), let record = loadRecord(id: candidateID) else { continue }
-            records.append(record)
+        ) {
+            for url in entries {
+                guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                let candidateID = url.lastPathComponent
+                guard Self.isValidID(candidateID), let record = loadRecord(id: candidateID) else { continue }
+                byID[record.id] = record
+            }
         }
-        return records.sorted { lhs, rhs in
+        for presetID in Self.bundledPresetIDs where byID[presetID] == nil {
+            if let bundled = loadRecord(id: presetID) {
+                byID[bundled.id] = bundled
+            }
+        }
+        return byID.values.sorted { lhs, rhs in
             if lhs.isPreset != rhs.isPreset { return lhs.isPreset }
             return lhs.phrase.localizedCaseInsensitiveCompare(rhs.phrase) == .orderedAscending
         }
     }
 
-    /// Loads one record, refreshing live `trained` (weights file exists) and `enrollmentCount`.
+    /// Loads one record (checking local storage first, then any bundled preset), refreshing live
+    /// `trained` (local or bundled weights exist) and `enrollmentCount`.
     public func loadRecord(id: String) -> CustomWakeRecord? {
         guard Self.isValidID(id) else { return nil }
-        let metaURL = metadataURL(forID: id)
-        guard let data = try? Data(contentsOf: metaURL),
-              let decoded = try? JSONDecoder().decode(CustomWakeRecord.self, from: data)
-        else { return nil }
-        let hasWeights = FileManager.default.fileExists(atPath: weightsURL(forID: id).path)
+        let decoded: CustomWakeRecord? = {
+            if let data = try? Data(contentsOf: metadataURL(forID: id)),
+               let local = try? JSONDecoder().decode(CustomWakeRecord.self, from: data)
+            {
+                return local
+            }
+            if let bundledMeta = Self.bundledPresetMetadataURL(forID: id),
+               let data = try? Data(contentsOf: bundledMeta),
+               let bundled = try? JSONDecoder().decode(CustomWakeRecord.self, from: data)
+            {
+                return bundled
+            }
+            return nil
+        }()
+        guard let decoded else { return nil }
+        let hasWeights = resolvedWeightsURL(forID: id) != nil
         let count = listEnrollments(forID: id).count
         return CustomWakeRecord(
             id: decoded.id, phrase: decoded.phrase, isPreset: decoded.isPreset,
@@ -151,10 +218,12 @@ public struct CustomWakeStore: Sendable {
         return listRecords().first { $0.trained && TriggerPhrase.normalize($0.phrase) == key }
     }
 
-    /// Loads the trained `WakeMLPWeights` for `id`, or throws if missing/unreadable.
+    /// Loads the effective `WakeMLPWeights` for `id` (local override first, then bundled preset),
+    /// or throws if missing/unreadable.
     public func loadWeights(forID id: String) throws -> WakeMLPWeights {
         let validID = try Self.validatedID(id)
-        return try WakeMLPWeights.load(from: weightsURL(forID: validID))
+        let url = resolvedWeightsURL(forID: validID) ?? weightsURL(forID: validID)
+        return try WakeMLPWeights.load(from: url)
     }
 
     /// Saves metadata and trained weights atomically for `id`.
@@ -180,20 +249,28 @@ public struct CustomWakeStore: Sendable {
         return record
     }
 
-    /// Ensures a metadata record exists before/when enrolment clips are saved (even prior to training).
+    /// Ensures a local metadata record exists before/when enrolment clips are saved (even prior to training).
     @discardableResult
     public func ensureRecord(id: String, phrase: String, isPreset: Bool = false) throws -> CustomWakeRecord {
         let validID = try Self.validatedID(id)
         let dir = try containedModelDirectory(forID: validID)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        if let existing = loadRecord(id: validID) {
+        if FileManager.default.fileExists(atPath: metadataURL(forID: validID).path),
+           let existing = loadRecord(id: validID)
+        {
             return existing
         }
         let now = Date()
+        let base = loadRecord(id: validID)
         let record = CustomWakeRecord(
-            id: validID, phrase: phrase.trimmingCharacters(in: .whitespacesAndNewlines),
-            isPreset: isPreset, recommendedThreshold: 0.70,
-            createdAt: now, updatedAt: now, trained: false, enrollmentCount: 0)
+            id: validID,
+            phrase: base?.phrase ?? phrase.trimmingCharacters(in: .whitespacesAndNewlines),
+            isPreset: isPreset || (base?.isPreset ?? false),
+            recommendedThreshold: base?.recommendedThreshold ?? 0.70,
+            createdAt: base?.createdAt ?? now,
+            updatedAt: base?.updatedAt ?? now,
+            trained: resolvedWeightsURL(forID: validID) != nil,
+            enrollmentCount: listEnrollments(forID: validID).count)
         try writeMetadata(record)
         return record
     }
@@ -298,11 +375,39 @@ public struct CustomWakeStore: Sendable {
         let updated = CustomWakeRecord(
             id: current.id, phrase: current.phrase, isPreset: current.isPreset,
             recommendedThreshold: current.recommendedThreshold,
-            createdAt: current.createdAt, updatedAt: Date(),
-            trained: FileManager.default.fileExists(atPath: weightsURL(forID: id).path),
+            createdAt: current.createdAt, updatedAt: current.updatedAt,
+            trained: resolvedWeightsURL(forID: id) != nil,
             enrollmentCount: listEnrollments(forID: id).count)
         try writeMetadata(updated)
     }
+
+    private static func bundledResourceDirectories() -> [URL] {
+        var bundles: [URL] = []
+        for owner in [Bundle.main, Bundle(for: BundleMarker.self)] {
+            if let resources = owner.resourceURL {
+                bundles.append(resources.appendingPathComponent(resourceBundleName))
+            }
+            bundles.append(owner.bundleURL.appendingPathComponent(resourceBundleName))
+            bundles.append(owner.bundleURL.deletingLastPathComponent().appendingPathComponent(resourceBundleName))
+        }
+        var directories: [URL] = []
+        for url in bundles {
+            if let resourceURL = Bundle(url: url)?.resourceURL {
+                directories.append(resourceURL)
+            }
+            directories.append(url)
+        }
+        // Development builds run from a checkout (Sources/VoiceKit/Wake/CustomWakeStore.swift -> Sources/VoiceKit/Resources).
+        directories.append(
+            URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Resources", isDirectory: true)
+        )
+        return directories
+    }
+
+    private final class BundleMarker {}
 
     private func setPrivatePermissions(_ url: URL) throws {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
