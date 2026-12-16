@@ -7,6 +7,8 @@ is 0.x a contract addition bumps the minor version and additive API or fixes the
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-16
+
 ### Added
 - Commands: an app lists what you can run from MacHUD's search bar and shortcuts in its
   manifest (`commands`: show a panel, or run an action with fixed arguments and optionally

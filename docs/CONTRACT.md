@@ -191,7 +191,7 @@ Replies are shown with keys in a readable order.
 
 ```json
 {"command": "hello"}
-{"ok": true, "hudkit": "0.5.0", "app": "xyz.machud.tallyhud", "name": "TallyHUD", "version": "0.1.0",
+{"ok": true, "hudkit": "0.6.0", "app": "xyz.machud.tallyhud", "name": "TallyHUD", "version": "0.1.0",
  "panels": [{"id": "main", "title": "TallyHUD", "symbol": "number.circle", "kind": "hover", "order": 90,
              "defaultSize": [320, 160], "capabilities": ["acceptsFileDrop"],
              "verbs": ["show", "hide", "toggle", "frame", "mode", "say", "bump", "reset", "drop"],
