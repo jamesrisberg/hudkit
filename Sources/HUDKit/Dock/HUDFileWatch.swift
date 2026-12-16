@@ -3,7 +3,7 @@ import Foundation
 /// Watches one file for content changes by any process: a `DispatchSource` on its directory
 /// (so an atomic replace, a delete or a first create are all seen), debounced, and only
 /// reporting when the bytes actually changed. Shared by `HUDDockRegistry` and
-/// `HUDStatusItemPolicy`.
+/// `HUDHostWatch` (`host.json`).
 final class HUDFileWatch: @unchecked Sendable {
     let url: URL
     let queue: DispatchQueue

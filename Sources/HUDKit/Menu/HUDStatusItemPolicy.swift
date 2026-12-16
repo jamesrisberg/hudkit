@@ -82,9 +82,7 @@ public final class HUDStatusItemPolicy {
     private let isAlive: (HUDMenuHost) -> Bool
     private let ownPID: Int32
     private let apply: (Bool) -> Void
-    private var watch: HUDFileWatch?
-    private var poll: Timer?
-    private var terminationObserver: NSObjectProtocol?
+    private lazy var watch = HUDHostWatch(url: hostURL, pollInterval: Self.pollInterval) { [weak self] in self?.evaluate() }
 
     /// What `host.json` said at the last check (nil: missing or unreadable).
     public private(set) var host: HUDMenuHost?
@@ -157,53 +155,27 @@ public final class HUDStatusItemPolicy {
         let changed = show != isVisible
         isVisible = show
         apply(show)
-        updatePolling()
+        watch.dependsOnHost = !show
         if changed { onChange?(show) }
     }
 
     /// Applies the current state and starts watching. Registers the policy in `attached`.
     public func start() {
         if !Self.attached.contains(where: { $0 === self }) { Self.attached.append(self) }
-        watch = HUDFileWatch(url: hostURL, queue: .main, debounce: 0.1) { [weak self] _ in
-            MainActor.assumeIsolated { self?.evaluate() }
-        }
-        terminationObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, !self.isVisible else { return }
-                self.evaluate()
-            }
-        }
+        watch.start()
         evaluate()
     }
 
     /// Stops watching and shows the item again.
     public func stop() {
-        watch?.cancel()
-        watch = nil
-        poll?.invalidate()
-        poll = nil
-        if let terminationObserver { NSWorkspace.shared.notificationCenter.removeObserver(terminationObserver) }
-        terminationObserver = nil
+        watch.stop()
         Self.attached.removeAll { $0 === self }
         isVisible = true
         apply(true)
     }
 
     /// Whether the liveness poll is running (only while hidden).
-    public var isPolling: Bool { poll != nil }
-
-    private func updatePolling() {
-        if isVisible {
-            poll?.invalidate()
-            poll = nil
-        } else if poll == nil {
-            poll = Timer.scheduledTimer(withTimeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.evaluate() }
-            }
-            poll?.tolerance = 1
-        }
-    }
+    public var isPolling: Bool { watch.isPolling }
 
     /// For `hello`'s `statusItem` field.
     public var json: [String: Any] {

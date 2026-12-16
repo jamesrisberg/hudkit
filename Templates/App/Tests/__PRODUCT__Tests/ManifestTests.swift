@@ -29,6 +29,21 @@ final class ManifestTests: XCTestCase {
         XCTAssertEqual(ControlHost.builtinManifest, try manifest())
     }
 
+    /// Every command is valid (HUDKit's rules: ids, one panel or action, an action listed in the
+    /// panel's `verbs`, hotkeys) and names an action `performAction` handles. Static on purpose:
+    /// a test never runs a command, since a real one may act on the user's Mac.
+    @MainActor
+    func testCommandsAreValidAndHandled() throws {
+        let manifest = try manifest()
+        try manifest.validate()
+        XCTAssertEqual(manifest.usableCommands.count, manifest.commands.count)
+        for command in manifest.commands {
+            if let action = command.action {
+                XCTAssertTrue(ControlHost.actions.contains(action), "command \(command.id): performAction does not handle \(action)")
+            }
+        }
+    }
+
     func testSettingsSchemaMatchesAppSettings() throws {
         let name = try XCTUnwrap(try manifest().panels.first?.settingsSchema)
         let data = try Data(contentsOf: resources.appendingPathComponent(name))

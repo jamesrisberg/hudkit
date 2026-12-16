@@ -44,14 +44,14 @@ Check HUDKit out next to the apps (`~/dev/hudkit` beside `~/dev/sift`) and depen
 | Area | Types |
 |---|---|
 | Socket | `HUDSocket.path(for:)`, `HUDSocketServer`, `HUDSocketClient`, `HUDSubscription` |
-| Manifest | `HUDManifest`, `HUDManifest.Panel`, `HUDSize`, `HUDManifestScanner` |
-| Contract | `HUDPanelHost`, `HUDControlRouter`, `HUDPanelState`, `HUDPanelMode`, `HUDControlError`, `HUDPanelTransition`, `HUDDrop` |
+| Manifest | `HUDManifest`, `HUDManifest.Panel`, `HUDSize`, `HUDManifestScanner`, `HUDCommand`, `HUDSearchSpec` |
+| Contract | `HUDPanelHost`, `HUDControlRouter`, `HUDPanelState`, `HUDPanelMode`, `HUDControlError`, `HUDPanelTransition`, `HUDDrop`, `HUDCommandRunner`, `HUDSearchQuery`, `HUDSearchResult` |
 | Dock | `HUDDockPosition`, `HUDDockLayout`, `HUDDockAxis`, `HUDDockAlignment`, `HUDDockRegistry`, `HUDDockStyle`, `HUDDockPlacement`, `HUDDockStripView` / `HUDDockStrip`, `HUDDockTile`, `HUDDockItem` |
 | Chrome | `HUDGlassView`, `HUDGlass` / `.hudGlass()`, `HUDGlossView`, `HUDSoftBackdropView`, `HUDPanelWindow` |
 | Motion | `HUDSpring`, `HUDAnimation`, `HUDParking`, `HUDEdge` |
 | Notch | `HUDNotchGeometry`, `HUDFullscreenObserver`, `HUDScreenSnapshot`, `HUDWindowSnapshot` |
 | Spaces and screens | `HUDEnvironmentMonitor` |
-| Hotkeys | `HUDHotKey`, `HUDHotKeyCenter` |
+| Hotkeys | `HUDHotKey`, `HUDHotKeyCenter`, `HUDCommandHotKeys` |
 | Menu bar | `HUDStatusIcon`, `HUDMenuBridge`, `HUDStatusItemPolicy`, `HUDMenuHost` |
 
 ### The contract in ten lines
@@ -190,7 +190,13 @@ Optional verbs: `menu` (the app's status menu as `{items:[{id, title, kind, enab
 keyEquivalent?, modifiers?, items?}]}`) and `menu-invoke id= [title=]`, served once the app sets
 `router.menuProvider`; see "Menu bar consolidation" in [docs/CONVENTIONS.md](docs/CONVENTIONS.md).
 `widget create|update|remove|list|sync|edit|reveal|schema`, served once the app sets
-`router.widgetHost`; see below.
+`router.widgetHost`; see below. `search q= limit=` (rows for MacHUD's search bar), served once the
+app sets `router.searchHandler`.
+
+Commands: the manifest's `commands` are what MacHUD's search bar and Shortcuts page offer, each a
+panel toggle or an action (`HUDCommand`). MacHUD registers their default shortcuts; the app
+registers them itself only while MacHUD does not (`HUDCommandHotKeys` over a `HUDCommandRunner`,
+two lines in the template). See "Commands and shortcuts" in [docs/CONTRACT.md](docs/CONTRACT.md).
 
 ### Widgets
 
