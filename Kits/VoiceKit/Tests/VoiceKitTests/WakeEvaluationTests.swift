@@ -84,6 +84,31 @@ struct WakeEvaluationCountingTests {
         #expect(WakeEvaluation.events(in: [Float(0.4999)], threshold: 0.5, run: 1).isEmpty)
     }
 
+    @Test func customThresholdAndCPUReportingWorkInEvaluation() async throws {
+        let engine = ScriptedWakeEngine()
+        engine.setNext(0.75)
+        let samples = [Float](repeating: 0, count: 6 * WakeEvaluation.frameSamples)
+        let scores = [Float](repeating: 0.75, count: 6)
+        let detectedAt070 = try await WakeEvaluation.detections(samples, with: engine, threshold: 0.70, frames: 2)
+        let resultAt070 = WakeEvaluation.FileResult(
+            name: "custom.wav", scores: scores, detected: detectedAt070, failure: nil, threshold: 0.70)
+        #expect(resultAt070.agreement == .agrees)
+        #expect(resultAt070.detected.count == 1)
+
+        let detectedAt080 = try await WakeEvaluation.detections(samples, with: engine, threshold: 0.80, frames: 2)
+        let resultAt080 = WakeEvaluation.FileResult(
+            name: "custom.wav", scores: scores, detected: detectedAt080, failure: nil, threshold: 0.80)
+        #expect(resultAt080.agreement == .agrees)
+        #expect(resultAt080.detected.isEmpty)
+
+        let report = WakeEvaluation.report(
+            label: "custom-check", results: [resultAt070], padSeconds: 0, wallSeconds: 0.5,
+            cpuSeconds: 0.02, threshold: 0.70)
+        #expect(report.contains("0.70 with 2 consecutive frames"))
+        #expect(report.contains("Process CPU:"))
+        #expect(WakeEvaluation.processCPUSeconds() >= 0)
+    }
+
     @Test func loadsAndResamplesOtherFormatsToSixteenKilohertzMono() throws {
         let directory = try temporaryDirectory("wake-eval")
         defer { try? FileManager.default.removeItem(at: directory.deletingLastPathComponent()) }
@@ -121,34 +146,49 @@ struct WakeEvaluationCountingTests {
 /// nothing about rates. Opt-in, and it only reads the files it is pointed at:
 ///
 ///     VOICEKIT_WAKE_MODELS="$HOME/Library/Application Support/MacHUD/Voice/Models/openwakeword-hey-jarvis-v0.1" \
-///     VOICEKIT_WAKE_EVAL_AUDIO=~/.config/speakfree/recordings VOICEKIT_WAKE_EVAL_LATEST=400 \
+///     VOICEKIT_WAKE_EVAL_AUDIO=/tmp/public-speech-wavs \
 ///     swift test --filter WakeEvaluationTests
 ///
-/// See `WakeEvaluation.configuration()` for the other variables. `Tests/WakeEval/make-synthetic.sh`
-/// renders "Hey Jarvis" and sound-alike phrases with `say` for the positive side (use
+/// See `WakeEvaluation.configuration()` for the other variables (including `VOICEKIT_WAKE_CLASSIFIER`
+/// and `VOICEKIT_WAKE_THRESHOLD` for evaluating custom classifiers). `Tests/WakeEval/make-synthetic.sh`
+/// renders wake phrases and near misses with `say` for the positive side (use
 /// `VOICEKIT_WAKE_EVAL_PAD_SECONDS=1`, as the fixture test pads).
 struct WakeEvaluationTests {
     @Test(
         .enabled(
             if: WakeEvaluation.configuration() != nil,
-            "set VOICEKIT_WAKE_MODELS to a folder with the Hey Jarvis files and VOICEKIT_WAKE_EVAL_AUDIO to a folder of .wav files or a text file listing them"
+            "set VOICEKIT_WAKE_MODELS to a folder with the feature/wake files and VOICEKIT_WAKE_EVAL_AUDIO to a folder of .wav files or a text file listing them"
         ))
     func scoresAudioThroughTheRealEngine() async throws {
         let configuration = try #require(WakeEvaluation.configuration())
-        // Installed through the seed path, which also checks the model files' hashes.
+        // Installed through the seed path, which also checks the shared model files' hashes.
         let directory = try temporaryDirectory("wake")
         defer { try? FileManager.default.removeItem(at: directory.deletingLastPathComponent()) }
         let model = WakeModels.heyJarvis
         try await ModelStore.install(
             model.manifest.seeded(from: [configuration.models]), into: directory,
             downloader: { _, _, _ in throw ModelDownload.Failure.invalidDownload }, progress: { _, _ in })
+        let classifierName: String
+        if let custom = configuration.classifier {
+            classifierName = custom.lastPathComponent
+            let dest = directory.appendingPathComponent(classifierName)
+            if FileManager.default.fileExists(atPath: dest.path) {
+                try FileManager.default.removeItem(at: dest)
+            }
+            try FileManager.default.copyItem(at: custom, to: dest)
+        } else {
+            classifierName = model.classifier
+        }
 
         let files = try WakeEvaluation.files(at: configuration.audio, latest: configuration.latest)
         let workers = min(configuration.workers, max(1, files.count))
-        let engines = try (0..<workers).map { _ in try OpenWakeWordEngine(model: model, directory: directory) }
+        let engines = try (0..<workers).map { _ in
+            try OpenWakeWordEngine(directory: directory, classifier: classifierName)
+        }
         let results = Locked([WakeEvaluation.FileResult?](repeating: nil, count: files.count))
         let cursor = Locked(0)
         let started = Date()
+        let cpuStart = WakeEvaluation.processCPUSeconds()
 
         await withTaskGroup(of: Void.self) { group in
             for engine in engines {
@@ -161,7 +201,8 @@ struct WakeEvaluationTests {
                         }
                         guard index < files.count else { return }
                         let result = await WakeEvaluation.evaluate(
-                            files[index], padSeconds: configuration.padSeconds, with: engine)
+                            files[index], padSeconds: configuration.padSeconds,
+                            threshold: configuration.threshold, with: engine)
                         results.mutate { $0[index] = result }
                         if (index + 1) % 50 == 0 {
                             print("wake evaluation: file \(index + 1) of \(files.count) scored")
@@ -177,7 +218,9 @@ struct WakeEvaluationTests {
         let finished = results.value.compactMap { $0 }
         let report = WakeEvaluation.report(
             label: configuration.label, results: finished, padSeconds: configuration.padSeconds,
-            wallSeconds: Date().timeIntervalSince(started))
+            wallSeconds: Date().timeIntervalSince(started),
+            cpuSeconds: WakeEvaluation.processCPUSeconds() - cpuStart,
+            threshold: configuration.threshold)
         print(report)
         fflush(stdout)
         #expect(finished.contains { $0.failure == nil }, "no file could be scored")
