@@ -215,7 +215,9 @@ enum WakeEvaluation {
 
     /// One file: its scores and the real detector's wakes. A file that cannot be read, or holds
     /// less than one whole frame, is a failure, not a file without a wake.
-    static func evaluate(_ url: URL, padSeconds: Double, with engine: WakeScoringEngine) async -> FileResult {
+    static func evaluate(
+        _ url: URL, padSeconds: Double, threshold: Double = ownerThreshold, with engine: WakeScoringEngine
+    ) async -> FileResult {
         let name = url.lastPathComponent
         do {
             let samples = try samples(from: url, padSeconds: padSeconds)
@@ -223,10 +225,10 @@ enum WakeEvaluation {
             guard !scores.isEmpty else {
                 return FileResult(name: name, scores: [], detected: [], failure: "shorter than one 80 ms frame")
             }
-            let detected = try await detections(samples, with: engine, threshold: ownerThreshold, frames: detectorFrames)
-            return FileResult(name: name, scores: scores, detected: detected, failure: nil)
+            let detected = try await detections(samples, with: engine, threshold: threshold, frames: detectorFrames)
+            return FileResult(name: name, scores: scores, detected: detected, failure: nil, threshold: threshold)
         } catch {
-            return FileResult(name: name, scores: [], detected: [], failure: "\(error)")
+            return FileResult(name: name, scores: [], detected: [], failure: "\(error)", threshold: threshold)
         }
     }
 
@@ -237,10 +239,20 @@ enum WakeEvaluation {
         return Double(usage.ru_maxrss) / 1_048_576  // bytes on macOS
     }
 
+    /// Cumulative user + system CPU seconds used by this process.
+    static func processCPUSeconds() -> Double {
+        var usage = rusage()
+        guard getrusage(RUSAGE_SELF, &usage) == 0 else { return 0 }
+        return Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1_000_000
+            + Double(usage.ru_stime.tv_sec) + Double(usage.ru_stime.tv_usec) / 1_000_000
+    }
+
     // MARK: Inputs
 
     struct Configuration {
         let models: URL
+        let classifier: URL?
+        let threshold: Double
         let audio: URL
         let padSeconds: Double
         let latest: Int?
@@ -248,8 +260,11 @@ enum WakeEvaluation {
         let label: String
     }
 
-    /// `VOICEKIT_WAKE_MODELS` (the Hey Jarvis folder) and `VOICEKIT_WAKE_EVAL_AUDIO` (a folder of
-    /// .wav files, or a text file with one path per line) enable the evaluation. Optional:
+    /// `VOICEKIT_WAKE_MODELS` (folder with `melspectrogram.onnx`, `embedding_model.onnx`, and
+    /// `hey_jarvis_v0.1.onnx`) and `VOICEKIT_WAKE_EVAL_AUDIO` (a folder of .wav files, or a text
+    /// file with one path per line) enable the evaluation. Optional:
+    /// `VOICEKIT_WAKE_CLASSIFIER` (path to an alternate openWakeWord-compatible `.onnx` classifier),
+    /// `VOICEKIT_WAKE_THRESHOLD` (detector threshold for `InProcessWakeDetector`, default 0.53),
     /// `VOICEKIT_WAKE_EVAL_LATEST` (only the newest N files of a folder, by modification date),
     /// `VOICEKIT_WAKE_EVAL_PAD_SECONDS` (silence added to both ends of every file),
     /// `VOICEKIT_WAKE_EVAL_WORKERS` (engines scoring in parallel, default 3) and
@@ -260,8 +275,15 @@ enum WakeEvaluation {
             let path = environment["VOICEKIT_WAKE_EVAL_AUDIO"], !path.isEmpty,
             FileManager.default.fileExists(atPath: path)
         else { return nil }
+        let classifier = environment["VOICEKIT_WAKE_CLASSIFIER"].flatMap { raw -> URL? in
+            guard !raw.isEmpty else { return nil }
+            let expanded = (raw as NSString).expandingTildeInPath
+            return FileManager.default.fileExists(atPath: expanded) ? URL(fileURLWithPath: expanded) : nil
+        }
         return Configuration(
             models: models,
+            classifier: classifier,
+            threshold: environment["VOICEKIT_WAKE_THRESHOLD"].flatMap(Double.init) ?? ownerThreshold,
             audio: URL(fileURLWithPath: (path as NSString).expandingTildeInPath),
             padSeconds: environment["VOICEKIT_WAKE_EVAL_PAD_SECONDS"].flatMap(Double.init) ?? 0,
             latest: environment["VOICEKIT_WAKE_EVAL_LATEST"].flatMap(Int.init),
@@ -307,9 +329,18 @@ enum WakeEvaluation {
         /// The real detector's wakes (`detections`).
         let detected: [Event]
         let failure: String?
+        let threshold: Double
         var seconds: Double { Double(scores.count) * WakeEvaluation.frameSeconds }
         var peak: Float { scores.max() ?? 0 }
-        var replayed: [Event] { events(in: scores, threshold: ownerThreshold, run: detectorFrames) }
+        var replayed: [Event] { events(in: scores, threshold: threshold, run: detectorFrames) }
+
+        init(name: String, scores: [Float], detected: [Event], failure: String?, threshold: Double = ownerThreshold) {
+            self.name = name
+            self.scores = scores
+            self.detected = detected
+            self.failure = failure
+            self.threshold = threshold
+        }
 
         enum Agreement: String { case agrees, differsAfterARearm = "differs after a re-arm", disagrees = "DISAGREES" }
 
@@ -325,7 +356,8 @@ enum WakeEvaluation {
 
     /// The tables and the per-file listing. Only file names, durations and scores appear.
     static func report(
-        label: String, results: [FileResult], padSeconds: Double, wallSeconds: Double
+        label: String, results: [FileResult], padSeconds: Double, wallSeconds: Double,
+        cpuSeconds: Double? = nil, threshold: Double = ownerThreshold
     ) -> String {
         let scored = results.filter { $0.failure == nil }
         let failed = results.filter { $0.failure != nil }
@@ -351,6 +383,12 @@ enum WakeEvaluation {
             String(
                 format: "Scoring took %.1f s wall clock (%.1fx real time).", wallSeconds,
                 wallSeconds > 0 ? audioSeconds / wallSeconds : 0))
+        if let cpuSeconds, audioSeconds > 0 {
+            line(
+                String(
+                    format: "Process CPU: %.2f s (%.2f%% of 1 core at 1x real time; includes both replay and detector passes).",
+                    cpuSeconds, 100.0 * cpuSeconds / audioSeconds))
+        }
         for failure in failed { line("  failed: \(failure.name): \(failure.failure ?? "")") }
         line()
 
@@ -432,7 +470,7 @@ enum WakeEvaluation {
         if listed == 0 { line("  none") }
         line()
 
-        let rule = String(format: "%.2f with %d consecutive frames", ownerThreshold, detectorFrames)
+        let rule = String(format: "%.2f with %d consecutive frames", threshold, detectorFrames)
         let detectedTotal = scored.reduce(0) { $0 + $1.detected.count }
         let replayedTotal = scored.reduce(0) { $0 + $1.replayed.count }
         line("InProcessWakeDetector at \(rule) (the settings default), armed again 2 s after each wake")
