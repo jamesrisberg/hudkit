@@ -143,6 +143,13 @@ final class StatusItemPolicyTests: XCTestCase {
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: hostURL)) as? [String: Any])
         XCTAssertEqual(json["pid"] as? Int, Int(getpid()))
         XCTAssertEqual(json["hostsMenus"] as? Bool, true)
+        XCTAssertEqual(json["hostsHotkeys"] as? Bool, false, "hostsHotkeys defaults to false")
+        try HUDMenuHost(pid: getpid(), bundleID: "", hostsMenus: false, hostsHotkeys: true).write(to: hostURL)
+        XCTAssertEqual(HUDMenuHost.read(from: hostURL)?.hostsHotkeys, true)
+        // A file from a MacHUD that predates hostsHotkeys reads as not hosting them.
+        try Data(#"{"pid": 7, "bundleID": "xyz.machud", "hostsMenus": true}"#.utf8).write(to: hostURL)
+        XCTAssertEqual(HUDMenuHost.read(from: hostURL)?.hostsHotkeys, false)
+        try HUDMenuHost(pid: getpid(), bundleID: "", hostsMenus: true).write(to: hostURL)
         XCTAssertNotNil((json["updatedAt"] as? String).flatMap(HUDDockRegistry.parseDate))
         XCTAssertTrue(try XCTUnwrap(HUDMenuHost.read(from: hostURL)).isAlive)
         XCTAssertFalse(HUDMenuHost(pid: 2_147_483_000, bundleID: "x", hostsMenus: true).isAlive)

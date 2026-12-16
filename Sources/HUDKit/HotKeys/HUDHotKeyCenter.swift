@@ -2,7 +2,9 @@ import AppKit
 import Carbon
 
 /// A global hotkey: a key name (see `HUDHotKeyCenter.keyCode(for:)`) plus modifier names
-/// (`command`/`cmd`, `option`/`alt`, `control`/`ctrl`, `shift`). Codable as `{"key", "modifiers"}`.
+/// (`command`/`cmd`, `option`/`alt`, `control`/`ctrl`, `shift`). Codable as `{"key", "modifiers"}`,
+/// the one form used by a manifest command's `hotkey` and by MacHUD's `layouts.json`;
+/// `modifiers` may be left out (none), and an empty `key` (`HUDHotKey.none`) means no shortcut.
 public struct HUDHotKey: Codable, Equatable, Hashable, Sendable {
     public var key: String
     public var modifiers: [String]
@@ -10,6 +12,56 @@ public struct HUDHotKey: Codable, Equatable, Hashable, Sendable {
     public init(key: String, modifiers: [String]) {
         self.key = key
         self.modifiers = modifiers
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        modifiers = try c.decodeIfPresent([String].self, forKey: .modifiers) ?? []
+    }
+
+    /// No shortcut: `{"key": ""}`, how an override turns a shortcut off.
+    public static let none = HUDHotKey(key: "", modifiers: [])
+
+    public var isNone: Bool { key.isEmpty }
+
+    /// The canonical spelling of the same chord: lower-case key (`enter` reads as `return`),
+    /// modifiers by their full names, without repeats, in the order control, option, shift,
+    /// command. Two hotkeys are the same chord when their canonical forms are equal.
+    public var canonical: HUDHotKey {
+        let names = Set(modifiers.compactMap { Self.modifierName($0) })
+        let k = key.lowercased()
+        return HUDHotKey(key: k == "enter" ? "return" : k, modifiers: Self.modifierOrder.filter(names.contains))
+    }
+
+    /// Whether `other` is the same key combination, however each is spelled.
+    public func sameChord(as other: HUDHotKey) -> Bool { canonical == other.canonical }
+
+    /// Why this cannot be a default shortcut, or nil: the key must be one
+    /// `HUDHotKeyCenter.keyCode(for:)` knows, every modifier known, and a key other than
+    /// F1-F12 needs control, option or command (shift alone would take a typed character).
+    public var problem: String? {
+        if isNone { return "leave hotkey out for no default shortcut" }
+        guard HUDHotKeyCenter.keyCode(for: key) != nil else { return "unknown key \(key)" }
+        if let unknown = modifiers.first(where: { Self.modifierName($0) == nil }) { return "unknown modifier \(unknown)" }
+        let names = Set(canonical.modifiers)
+        let functionKey = key.lowercased().range(of: #"^f([1-9]|1[0-2])$"#, options: .regularExpression) != nil
+        if !functionKey && names.isDisjoint(with: ["control", "option", "command"]) {
+            return "needs control, option or command"
+        }
+        return nil
+    }
+
+    private static let modifierOrder = ["control", "option", "shift", "command"]
+
+    private static func modifierName(_ raw: String) -> String? {
+        switch raw.lowercased() {
+        case "command", "cmd": return "command"
+        case "option", "alt": return "option"
+        case "control", "ctrl": return "control"
+        case "shift": return "shift"
+        default: return nil
+        }
     }
 
     /// e.g. `⌃⌥SPACE`.
@@ -70,8 +122,10 @@ public final class HUDHotKeyCenter {
         if released { reg.onRelease?() } else { reg.onPress() }
     }
 
-    /// Returns a registration id, or nil if the key name is unknown or the OS refused
-    /// (typically because another app owns the combination).
+    /// Returns a registration id, or nil if the key name is unknown or the OS refused. The OS
+    /// refuses a combination this process already registered (`eventHotKeyExistsErr`), but
+    /// not one another process holds: a second app's registration of the same chord succeeds
+    /// (measured on macOS 27.2), so success does not mean the chord is free.
     @discardableResult
     public func register(_ hotKey: HUDHotKey, onPress: @escaping () -> Void, onRelease: (() -> Void)? = nil) -> UInt32? {
         guard let code = Self.keyCode(for: hotKey.key) else {

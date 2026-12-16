@@ -20,12 +20,22 @@ HUDKit is at `~/dev/hudkit`; apps are sibling repos (`~/dev/<repo>`) that depend
 1. **Decide** repo (lowercase, e.g. `tallyhud`), Product (`TallyHUD`), panel kind (`hover`: a
    glance panel that drops out of the dock on hover; `windowed`: a working window; `widget`: a
    tile MacHUD places on the desktop, served next to the other kinds or on its own), actions,
-   settings, file drops, an unused hotkey (AGENT-GUIDE section 0). Ask the user if unclear.
+   settings, file drops, commands (what MacHUD's search bar and shortcuts run) and an unused
+   default shortcut (AGENT-GUIDE section 0). Ask the user if unclear.
 2. **Scaffold**: `~/dev/hudkit/scripts/hud-new-app.sh <repo> <Product>`, then
-   `cd ~/dev/<repo> && swift test && ./build.sh debug`. The generated app is already compliant.
+   `cd ~/dev/<repo> && swift test && HUD_NO_ANNOUNCE=1 ./build.sh debug`. The generated app is already compliant.
 3. **Logic in the Kit** (`Sources/<Product>Kit`, Foundation only) with XCTest tests.
 4. **Manifest** `Sources/<Product>/Resources/machud.json` and `ControlHost.builtinManifest`
    stay identical; keep `"frame"` in `verbs`; `kind` matches the window behaviour.
+   **Commands** (AGENT-GUIDE 4.4, CONTRACT "Commands and shortcuts"): every shortcut and search
+   bar entry is a `commands` entry, a panel toggle or an action listed in `verbs`, with an
+   optional default `hotkey` (`{"key", "modifiers"}`), `input`, `confirm`, `"trigger": "hold"`
+   (+ `"palette": false`) or `"agents": false`. Never register a command's chord in code: the
+   template's `AppDelegate` calls `HUDCommandHotKeys.attach(HUDCommandRunner(router: control.router),
+   enabled: AppEnvironment.hotKeysEnabled)`, which registers the defaults only while MacHUD does
+   not host shortcuts. Keep `ManifestTests.testCommandsAreValidAndHandled` and
+   `ControlHost.actions` complete; tests never run a command. Rows from the app's content in
+   MacHUD's search bar: `"search": {}` plus `router.searchHandler`.
 5. **Host** `ControlHost: HUDPanelHost`: actions in `performAction` (call `done` exactly once,
    return fast, slow work off the main thread), `router.publishState()` on every change that
    does not come through `panel`, errors as `HUDControlError`. `acceptsFileDrop` requires an
@@ -87,7 +97,8 @@ unset <REPO>_HOME <REPO>_SOCKET <REPO>_NO_HOTKEYS HUD_NO_ANNOUNCE
 
 ## Done when
 
-`swift test` passes; the snapshot looks right; every compliance check prints PASS; manifest,
+`swift test` passes; the snapshot looks right; every compliance check prints PASS; the
+manifest's commands validate; manifest,
 `builtinManifest`, `settings.json` and the app's docs agree (every widget type has a registered
 view and a snapshot you looked at); commits are atomic on `main`, authored by the user only (no
 `Co-Authored-By` or other agent trailer) and **not pushed** unless the user says so. Full list:
