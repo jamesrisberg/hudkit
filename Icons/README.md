@@ -29,6 +29,8 @@ Wormhole and Archibald keep their own icons.
 | `servershud.svg` | serversHUD | `#2DD4BF` teal | a rack of three server slabs, each with a lit dot |
 | `widgethud.svg` | widgetHUD | `#60A5FA` sky blue | a wide tile over two small ones: a board of widgets |
 | `usagehud.svg` | UsageHUD | `#A3E635` lime | three quarters of a gauge dial, its needle past the middle |
+| `termhud.svg` | termHUD | `#22D3EE` cyan | a command prompt chevron and horizontal cursor bar |
+| `asciihud.svg` | ASCIIHUD | `#FB7185` rose | a slanted hash grid (`#`) |
 | `template.svg` | new apps | `#9CA3AF` grey | a ring with a dot: the placeholder the app template ships |
 
 ## Rendering
