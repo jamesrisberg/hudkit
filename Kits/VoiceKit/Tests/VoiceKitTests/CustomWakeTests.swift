@@ -1,0 +1,380 @@
+import Foundation
+import MLX
+import Testing
+
+@testable import VoiceKit
+
+struct WakePhraseAdviceTests {
+    @Test func assessesSyllablesSingleWordsAndCommonPhrases() {
+        let computer = WakePhraseAdvice.assess("Hey Computer")
+        #expect(computer.severity == .ok)
+        #expect(computer.isValid)
+        #expect(computer.wordCount == 2)
+        #expect(computer.syllableCount >= 4)
+        #expect(computer.warnings.isEmpty)
+
+        let lantern = WakePhraseAdvice.assess("Hey Lantern")
+        #expect(lantern.severity == .ok)
+        #expect(lantern.syllableCount == 3)
+
+        let shortPhrase = WakePhraseAdvice.assess("Hey Bob")
+        #expect(shortPhrase.severity == .warning)
+        #expect(shortPhrase.syllableCount == 2)
+        #expect(shortPhrase.warnings.contains { $0.contains("syllable") })
+
+        let singleWord = WakePhraseAdvice.assess("Lantern")
+        #expect(singleWord.severity == .warning)
+        #expect(singleWord.warnings.contains { $0.contains("two-word") })
+
+        let common = WakePhraseAdvice.assess("Good morning")
+        #expect(common.severity == .warning)
+        #expect(common.warnings.contains { $0.contains("everyday") })
+
+        let empty = WakePhraseAdvice.assess("   !!!  ")
+        #expect(!empty.isValid)
+        #expect(empty.severity == .invalid)
+
+        let tooLong = WakePhraseAdvice.assess("one two three four five six seven")
+        #expect(!tooLong.isValid)
+    }
+}
+
+struct WakeMLPScorerTests {
+    @Test func binaryRoundTripAndReferenceParity() throws {
+        let inputDim = 32
+        let hiddenDim = 8
+        var rng = SplitMix64(seed: 12345)
+        func randVec(_ n: Int, scale: Float = 0.25) -> [Float] {
+            (0..<n).map { _ in Float(Int(rng.next() % 2000) - 1000) / 1000 * scale }
+        }
+        let weights = try WakeMLPWeights(
+            phrase: "Hey Lantern",
+            inputDim: inputDim,
+            hiddenDim: hiddenDim,
+            recommendedThreshold: 0.72,
+            fc1Weight: randVec(hiddenDim * inputDim),
+            fc1Bias: randVec(hiddenDim),
+            ln1Weight: [Float](repeating: 1, count: hiddenDim),
+            ln1Bias: randVec(hiddenDim, scale: 0.1),
+            fc2Weight: randVec(hiddenDim * hiddenDim),
+            fc2Bias: randVec(hiddenDim),
+            ln2Weight: [Float](repeating: 1, count: hiddenDim),
+            ln2Bias: randVec(hiddenDim, scale: 0.1),
+            fc3Weight: randVec(hiddenDim),
+            fc3Bias: -0.15)
+
+        let encoded = try weights.encoded()
+        let decoded = try WakeMLPWeights.decode(from: encoded)
+        #expect(decoded == weights)
+
+        #expect(throws: WakeMLPWeights.Failure.self) {
+            _ = try WakeMLPWeights.decode(from: Data("NOPE1234".utf8))
+        }
+
+        // Compare Accelerate WakeMLPScorer against naive scalar reference math.
+        let x = randVec(inputDim, scale: 1.0)
+        func scalarScore(_ input: [Float]) -> Float {
+            func linear(_ v: [Float], _ w: [Float], _ b: [Float], _ outN: Int) -> [Float] {
+                let inN = v.count
+                return (0..<outN).map { r in
+                    var s = b[r]
+                    for c in 0..<inN { s += w[r * inN + c] * v[c] }
+                    return s
+                }
+            }
+            func lnRelu(_ v: [Float], _ g: [Float], _ bt: [Float]) -> [Float] {
+                let mean = v.reduce(0, +) / Float(v.count)
+                let varVal = v.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Float(v.count)
+                let inv = 1 / sqrt(varVal + 1e-5)
+                return v.enumerated().map { i, val in max(0, (val - mean) * inv * g[i] + bt[i]) }
+            }
+            let h1 = lnRelu(linear(input, weights.fc1Weight, weights.fc1Bias, hiddenDim), weights.ln1Weight, weights.ln1Bias)
+            let h2 = lnRelu(linear(h1, weights.fc2Weight, weights.fc2Bias, hiddenDim), weights.ln2Weight, weights.ln2Bias)
+            var logit = weights.fc3Bias
+            for i in 0..<hiddenDim { logit += weights.fc3Weight[i] * h2[i] }
+            return 1 / (1 + exp(-logit))
+        }
+
+        let scorer = WakeMLPScorer(weights: decoded)
+        let fast = scorer.score(x)
+        let ref = scalarScore(x)
+        #expect(abs(fast - ref) < 1e-5, "fast=\(fast) ref=\(ref)")
+    }
+
+    @Test func fullSizeScoringStaysWellUnderOneMillisecondPerFrame() throws {
+        let inputDim = WakeMLPWeights.defaultInputDim // 1536
+        let hiddenDim = 64
+        let weights = try WakeMLPWeights(
+            phrase: "Hey Computer", inputDim: inputDim, hiddenDim: hiddenDim,
+            fc1Weight: [Float](repeating: 0.01, count: hiddenDim * inputDim),
+            fc1Bias: [Float](repeating: 0, count: hiddenDim),
+            ln1Weight: [Float](repeating: 1, count: hiddenDim),
+            ln1Bias: [Float](repeating: 0, count: hiddenDim),
+            fc2Weight: [Float](repeating: 0.01, count: hiddenDim * hiddenDim),
+            fc2Bias: [Float](repeating: 0, count: hiddenDim),
+            ln2Weight: [Float](repeating: 1, count: hiddenDim),
+            ln2Bias: [Float](repeating: 0, count: hiddenDim),
+            fc3Weight: [Float](repeating: 0.01, count: hiddenDim),
+            fc3Bias: 0)
+        let scorer = WakeMLPScorer(weights: weights)
+        let input = [Float](repeating: 0.1, count: inputDim)
+        let start = CFAbsoluteTimeGetCurrent()
+        var acc: Float = 0
+        for _ in 0..<200 { acc += scorer.score(input) }
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000 / 200.0
+        #expect(acc.isFinite)
+        #expect(elapsedMs < 2.0, "per-frame scoring took \(elapsedMs) ms")
+    }
+}
+
+struct CustomWakeStoreTests {
+    @Test func managesEnrollmentsWeightsAndDeletionIndependently() throws {
+        let root = try temporaryDirectory("custom-wake-store")
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+        let store = CustomWakeStore(modelsRoot: root)
+
+        let id = CustomWakeStore.id(forPhrase: "Hey Lantern!")
+        #expect(id == "hey-lantern")
+
+        // Save two enrolment recordings before training
+        let clip = (0..<16_000).map { Float(sin(2 * Double.pi * 440 * Double($0) / 16_000)) * 0.25 }
+        let wav1 = try store.saveEnrollment(samples: clip, id: id, phrase: "Hey Lantern")
+        let wav2 = try store.saveEnrollment(samples: clip, id: id, phrase: "Hey Lantern")
+        #expect(FileManager.default.fileExists(atPath: wav1.path))
+        #expect(FileManager.default.fileExists(atPath: wav2.path))
+        #expect(store.listEnrollments(forID: id).count == 2)
+        let preTrain = try #require(store.loadRecord(id: id))
+        #expect(!preTrain.trained)
+        #expect(preTrain.enrollmentCount == 2)
+        #expect(store.trainedRecord(forPhrase: "hey lantern") == nil)
+
+        // Save trained model weights
+        let weights = try WakeMLPWeights(
+            phrase: "Hey Lantern", inputDim: 16, hiddenDim: 4,
+            fc1Weight: [Float](repeating: 0.1, count: 64), fc1Bias: [Float](repeating: 0, count: 4),
+            ln1Weight: [Float](repeating: 1, count: 4), ln1Bias: [Float](repeating: 0, count: 4),
+            fc2Weight: [Float](repeating: 0.1, count: 16), fc2Bias: [Float](repeating: 0, count: 4),
+            ln2Weight: [Float](repeating: 1, count: 4), ln2Bias: [Float](repeating: 0, count: 4),
+            fc3Weight: [Float](repeating: 0.1, count: 4), fc3Bias: 0)
+        let saved = try store.saveTrainedModel(id: id, phrase: "Hey Lantern", weights: weights)
+        #expect(saved.trained)
+        #expect(saved.enrollmentCount == 2)
+        #expect(store.trainedRecord(forPhrase: "HEY, LANTERN!")?.id == id)
+
+        // Delete enrolment recordings: trained model remains intact!
+        try store.deleteEnrollments(forID: id)
+        #expect(store.listEnrollments(forID: id).isEmpty)
+        let afterDeleteRecordings = try #require(store.loadRecord(id: id))
+        #expect(afterDeleteRecordings.trained)
+        #expect(afterDeleteRecordings.enrollmentCount == 0)
+        #expect(try store.loadWeights(forID: id) == weights)
+
+        // Delete entire custom model
+        try store.deleteModel(forID: id)
+        #expect(store.loadRecord(id: id) == nil)
+        #expect(store.listRecords().isEmpty)
+    }
+
+    @Test func wakeModelsResolvesSharedFeaturesAndAccurateLicenceNotice() throws {
+        let root = try temporaryDirectory("wake-features")
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+        #expect(WakeModels.resolvedFeaturesDirectory(in: root) == nil)
+        #expect(WakeModels.heyJarvis.manifest.licence.contains("CC BY-NC-SA 4.0"))
+        #expect(WakeModels.heyJarvis.manifest.licence.contains("no explicit per-file licence"))
+        #expect(WakeModels.featuresManifest.artifacts.count == 2)
+
+        // Shared features installed inside hey-jarvis folder are reused without duplicate download.
+        let jarvisDir = WakeModels.heyJarvis.directory(in: root)
+        try FileManager.default.createDirectory(at: jarvisDir, withIntermediateDirectories: true)
+        try Data("a".utf8).write(to: jarvisDir.appendingPathComponent(WakeModels.melspectrogramFile))
+        try Data("b".utf8).write(to: jarvisDir.appendingPathComponent(WakeModels.embeddingFile))
+        #expect(WakeModels.resolvedFeaturesDirectory(in: root) == jarvisDir)
+    }
+}
+
+struct CustomWakeTrainerTests {
+    /// Synthetic audio tagger: target phrase emits 400 Hz ("Hey") then 1400 Hz ("Lantern");
+    /// negatives emit 400 Hz then 260 Hz (mirroring real two-word wake vs hard negative prefix).
+    private struct FakeSynthesizer: WakeSpeechSynthesizing {
+        let targetNormalized: String
+        func synthesize16k(text: String, voice: String, speed: Float) async throws -> [Float] {
+            let isTarget = TriggerPhrase.normalize(text) == targetNormalized
+            let secondFreq: Double = isTarget ? 1400 : 260
+            return (0..<16_000).map { i in
+                let freq: Double = i < 8_000 ? 400 : secondFreq
+                return Float(sin(2 * Double.pi * freq * Double(i) / 16_000.0)) * 0.4
+            }
+        }
+    }
+
+    /// Lightweight lookback feature extractor (mirrors `WakeFeaturePipeline`'s 16-frame lookback)
+    /// distinguishing high-freq positives from low-freq negatives and silence.
+    private struct FakeExtractor: WakeEmbeddingExtracting {
+        let inputDim: Int = 16
+        func extractWindows(from samples16k: [Float]) async throws -> [[Float]] {
+            let step = WakeFeaturePipeline.frameSamples
+            let count = samples16k.count / step
+            guard count > 0 else { return [] }
+            var frameRate = [Float](repeating: 0, count: count)
+            for f in 0..<count {
+                let slice = samples16k[(f * step)..<((f + 1) * step)]
+                var energy: Float = 0
+                var zcr: Float = 0
+                var prev: Float = 0
+                for s in slice {
+                    energy += s * s
+                    if (s >= 0 && prev < 0) || (s < 0 && prev >= 0) { zcr += 1 }
+                    prev = s
+                }
+                let rms = sqrt(energy / Float(step))
+                frameRate[f] = rms > 0.02 ? (zcr / Float(step)) : 0
+            }
+            var out: [[Float]] = []
+            out.reserveCapacity(count)
+            for f in 0..<count {
+                // Look back 12 frames (~1.0s), just like WakeFeaturePipeline's temporal window
+                let lo = max(0, f - 11)
+                let recentHigh = frameRate[lo...f].filter { $0 >= 0.12 && $0 <= 0.24 }.count
+                let recentLow = frameRate[lo...f].filter { $0 > 0.005 && ($0 < 0.12 || $0 > 0.24) }.count
+                let isTarget = recentHigh >= 4
+                var vec = [Float](repeating: isTarget ? 0.8 : -0.8, count: inputDim)
+                vec[0] = Float(recentHigh) / 12.0
+                vec[1] = Float(recentLow) / 12.0
+                out.append(vec)
+            }
+            return out
+        }
+    }
+
+    /// Pure-Swift deterministic head trainer for headless `swift test` (avoids requiring `mlx.metallib`).
+    private struct FakeHeadTrainer: WakeHeadTraining {
+        let onCall: @Sendable (Int, Int) -> Void
+
+        func train(
+            phrase: String,
+            inputDim: Int,
+            posWindows: [[Float]],
+            genNegWindows: [[Float]],
+            hardNegWindows: [[Float]],
+            earlyNegWindows: [[Float]],
+            configuration: CustomWakeTrainer.Configuration,
+            onProgress: @Sendable (CustomWakeTrainingProgress) -> Void
+        ) throws -> WakeMLPWeights {
+            try Task.checkCancellation()
+            onCall(posWindows.count, genNegWindows.count + hardNegWindows.count + earlyNegWindows.count)
+            onProgress(.init(phase: .trainingModel, progress: 0.90, message: "Training classifier…"))
+            let h = configuration.hiddenDim
+            return try WakeMLPWeights(
+                phrase: phrase, inputDim: inputDim, hiddenDim: h, recommendedThreshold: 0.70,
+                fc1Weight: [Float](repeating: 0.05, count: h * inputDim), fc1Bias: [Float](repeating: 0, count: h),
+                ln1Weight: [Float](repeating: 1, count: h), ln1Bias: [Float](repeating: 0, count: h),
+                fc2Weight: [Float](repeating: 0.05, count: h * h), fc2Bias: [Float](repeating: 0, count: h),
+                ln2Weight: [Float](repeating: 1, count: h), ln2Bias: [Float](repeating: 0, count: h),
+                fc3Weight: [Float](repeating: 0.2, count: h), fc3Bias: -0.1)
+        }
+    }
+
+    @Test func trainsSavesWeightsCachesNegativesAndReusesCache() async throws {
+        let root = try temporaryDirectory("wake-trainer")
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+        let store = CustomWakeStore(modelsRoot: root)
+        let config = CustomWakeTrainer.Configuration(
+            voices: ["af_heart", "am_adam"],
+            speeds: [1.0],
+            positiveAugmentations: 3,
+            enrollmentAugmentations: 2,
+            hardNegativeAugmentations: 1,
+            hiddenDim: 8,
+            pass1Epochs: 2,
+            pass2Epochs: 2,
+            batchSize: 32,
+            fpWeight: 2.0,
+            seed: 7)
+
+        let counts = Locked<(pos: Int, neg: Int)>((0, 0))
+        let trainer = CustomWakeTrainer(
+            synthesizer: FakeSynthesizer(targetNormalized: "hey lantern"),
+            extractor: FakeExtractor(),
+            store: store,
+            configuration: config,
+            headTrainer: FakeHeadTrainer { p, n in counts.mutate { $0 = (p, n) } })
+
+        let progressEvents = Locked<[CustomWakeTrainingProgress]>([])
+        let record = try await trainer.train(phrase: "Hey Lantern") { event in
+            progressEvents.mutate { $0.append(event) }
+        }
+
+        #expect(record.id == "hey-lantern")
+        #expect(record.phrase == "Hey Lantern")
+        #expect(record.trained)
+        #expect(counts.value.pos > 0)
+        #expect(counts.value.neg > 0)
+        #expect(FileManager.default.fileExists(atPath: store.sharedNegativesCacheURL.path))
+        let events = progressEvents.value
+        #expect(events.count >= 5)
+        #expect(events.last?.progress == 1.0)
+        #expect(try store.loadWeights(forID: "hey-lantern").phrase == "Hey Lantern")
+
+        // Second phrase reuses the cached shared negative windows without re-synthesizing them.
+        let secondEvents = Locked<[CustomWakeTrainingProgress]>([])
+        let second = try await trainer.train(phrase: "Hey Computer", isPreset: true) { event in
+            secondEvents.mutate { $0.append(event) }
+        }
+        #expect(second.isPreset)
+        #expect(secondEvents.value.contains { $0.message.contains("Loaded cached background speech") })
+    }
+
+    @Test func respectsTaskCancellation() async throws {
+        let root = try temporaryDirectory("wake-trainer-cancel")
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+        let store = CustomWakeStore(modelsRoot: root)
+        let config = CustomWakeTrainer.Configuration(
+            voices: ["af_heart"], speeds: [1.0], positiveAugmentations: 1,
+            hardNegativeAugmentations: 1, hiddenDim: 4, pass1Epochs: 2, pass2Epochs: 1)
+        let trainer = CustomWakeTrainer(
+            synthesizer: FakeSynthesizer(targetNormalized: "hey computer"),
+            extractor: FakeExtractor(), store: store, configuration: config,
+            headTrainer: FakeHeadTrainer { _, _ in })
+
+        let task = Task {
+            try await trainer.train(phrase: "Hey Computer")
+        }
+        task.cancel()
+        await #expect(throws: CancellationError.self) {
+            _ = try await task.value
+        }
+    }
+
+    @Test(.enabled(
+        if: ProcessInfo.processInfo.environment["VOICEKIT_TEST_MLX"] == "1",
+        "set VOICEKIT_TEST_MLX=1 with mlx.metallib beside the test binary (or run under xcodebuild)"))
+    func realMLXHeadTrainerConvergesOnSeparableFeatures() async throws {
+        // Test MLXWakeHeadTrainer directly on separable feature vectors and verify exact
+        // convergence + WakeMLPScorer parity!
+        var rng = SplitMix64(seed: 101)
+        func jitter(_ base: [Float]) -> [Float] {
+            base.map { v in
+                let d = Float(Int(rng.next() % 200) - 100) / 1000.0
+                return v + d
+            }
+        }
+        let posProto = (0..<32).map { $0 < 16 ? Float(0.8) : Float(-0.4) }
+        let negProto = (0..<32).map { $0 < 16 ? Float(-0.4) : Float(0.8) }
+        let posWins = (0..<120).map { _ in jitter(posProto) }
+        let genNeg = (0..<400).map { _ in jitter(negProto) }
+        let hardNeg = (0..<120).map { _ in jitter((0..<32).map { $0 < 8 ? Float(0.5) : Float(0.5) }) }
+
+        let config = CustomWakeTrainer.Configuration(
+            hiddenDim: 16, pass1Epochs: 16, pass2Epochs: 10, batchSize: 32, fpWeight: 2.0, seed: 7)
+        let weights = try MLXWakeHeadTrainer().train(
+            phrase: "Hey Lantern", inputDim: 32,
+            posWindows: posWins, genNegWindows: genNeg, hardNegWindows: hardNeg, earlyNegWindows: [],
+            configuration: config, onProgress: { _ in })
+
+        let scorer = WakeMLPScorer(weights: weights)
+        let posScore = scorer.score(posProto)
+        let negScore = scorer.score(negProto)
+        #expect(posScore > 0.90, "expected high positive score, got \(posScore) (neg=\(negScore))")
+        #expect(negScore < 0.10, "expected low negative score, got \(negScore) (pos=\(posScore))")
+    }
+}

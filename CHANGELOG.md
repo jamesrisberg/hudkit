@@ -30,8 +30,16 @@ is 0.x a contract addition bumps the minor version and additive API or fixes the
   `modifiers` may be left out when decoding.
 - The app template declares its shortcut and a palette entry as commands and tests, without
   running any, that every command is valid and handled.
+- VoiceKit: custom on-Mac wake words and the permitted-licence “Hey Computer” preset, trained
+  natively in Swift with MLX and Kokoro-82M (no external negative-feature download). New API:
+  `WakeFeaturePipeline`, `WakeMLPWeights`, `WakeMLPScorer` (Accelerate/vDSP), `NativeWakeEngine`,
+  `WakePhraseAdvice`, `CustomWakeStore`, `CustomWakeTrainer`, `WakeModels.featuresManifest`, and
+  `WakeModels.resolvedFeaturesDirectory(in:)`.
 
 ### Fixed
+- VoiceKit: corrected `WakeModels` licence notes to state upstream Google TFHub Apache-2.0
+  provenance and the lack of explicit per-file licence terms on openWakeWord v0.5.1's shared
+  feature ONNX files.
 - The app template's settings table no longer splits before its last row, and its isolation
   example sets `HUD_NO_ANNOUNCE=1`.
 - App bundles with helpers keep the Swift frameworks required by every executable.

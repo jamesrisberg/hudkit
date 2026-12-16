@@ -23,7 +23,7 @@ and the vendored Kokoro package in `Kits/VoiceKit/Vendor/Kokoro`
 
 | Area | Types |
 |---|---|
-| Wake word | `WakeDetector`, `InProcessWakeDetector`, `WakeScoringEngine`, `OpenWakeWordEngine`, `WakeListener`, `WakeAudioSource`, `WakeDetection`, `WakeModel`, `WakeModels` |
+| Wake word | `WakeDetector`, `InProcessWakeDetector`, `WakeScoringEngine`, `WakeFeaturePipeline`, `OpenWakeWordEngine`, `WakeMLPWeights`, `WakeMLPScorer`, `NativeWakeEngine`, `WakePhraseAdvice`, `CustomWakeStore`, `CustomWakeTrainer`, `WakeListener`, `WakeAudioSource`, `WakeDetection`, `WakeModel`, `WakeModels` |
 | Trigger phrases | `TriggerPhraseRegistry`, `TriggerPhrase`, `TriggerMatch`, `VoiceAction` |
 | Reply voices | `SpeechVoice`, `PrefetchingSpeechVoice`, `SpeechClip`, `SpeechVoiceKind`, `KokoroVoice`, `SystemVoice`, `GrokVoice`, `SpeechVoices`, `SpeechStreamer`, `SpeechStreamMetrics`, `SpeechChunker`, `SentenceSplitter`, `MarkdownSpeechFilter`, `SpeechClock`, `SystemSpeechClock`, `KokoroEngine`, `KokoroModels` |
 | Models | `ModelManifest`, `ModelArtifact`, `ModelStore`, `ModelDownload` |
