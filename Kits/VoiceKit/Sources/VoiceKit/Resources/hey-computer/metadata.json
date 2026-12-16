@@ -1,0 +1,10 @@
+{
+  "createdAt" : 819134336.84848,
+  "enrollmentCount" : 0,
+  "id" : "hey-computer",
+  "isPreset" : true,
+  "phrase" : "Hey Computer",
+  "recommendedThreshold" : 0.7,
+  "trained" : true,
+  "updatedAt" : 819134336.84848
+}

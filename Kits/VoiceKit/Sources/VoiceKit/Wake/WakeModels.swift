@@ -21,13 +21,14 @@ public struct WakeModel: Sendable, Identifiable {
     }
 }
 
-/// The wake models VoiceKit knows. Every one is downloaded on demand into a folder the host
-/// chooses; VoiceKit bundles no model files.
+/// The wake models VoiceKit knows. openWakeWord ONNX files are downloaded on demand into a folder
+/// the host chooses; the pure Apache-2.0 `"Hey Computer"` classifier head is bundled as a VoiceKit
+/// resource and uses the shared openWakeWord feature models at runtime.
 public enum WakeModels {
     public static let melspectrogramFile = "melspectrogram.onnx"
     public static let embeddingFile = "embedding_model.onnx"
 
-    /// The built-in permitted-licence preset trained on this Mac via Kokoro + MLX.
+    /// The built-in Apache-2.0 preset bundled in VoiceKit (and retrainable on this Mac via Kokoro + MLX).
     public static let heyComputerID = "hey-computer"
     public static let heyComputerPhrase = "Hey Computer"
 
