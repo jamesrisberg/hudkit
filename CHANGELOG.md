@@ -7,6 +7,25 @@ is 0.x a contract addition bumps the minor version and additive API or fixes the
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-20
+
+### Added
+- `HUDPanelWindow.allowsOffScreenFrame` (defaulting to `false` for `.windowed` panels and
+  `true` for `.hover` and `.widget`) and `HUDPanelWindow.fitToVisibleScreen()`.
+- `HUDParking.fittedFrame(for:in:minSize:resizable:)`, `HUDParking.visibleFrame(for:)`, and
+  `HUDParking.ensureReachable(...)` for keeping windows sized and positioned inside a display's
+  `visibleFrame`.
+- ContextHUD family icon.
+
+### Fixed
+- Windowed `HUDPanelWindow`s no longer get stranded with their top drag bar above the menu bar
+  or viewport when an external display is unplugged or the Mac wakes: constrained windows now
+  enforce `visibleFrame` bounds in `constrainFrameRect`/`setFrame`, reconcile before order-in,
+  and automatically re-fit on settled display/wake changes via `HUDWindowBoundsKeeper` (while
+  preserving top-edge parking and notch anchoring).
+- `HUDParking.restFrame(for:in:)` now aligns frames taller than `bounds` to the top edge
+  (`bounds.maxY - frame.height`) instead of the bottom edge so the top drag bar stays reachable.
+
 ## [0.6.0] - 2026-12-16
 
 ### Added
