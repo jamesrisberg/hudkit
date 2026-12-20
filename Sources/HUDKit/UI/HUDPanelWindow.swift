@@ -41,14 +41,51 @@ open class HUDPanelWindow: NSPanel {
     open var showsInDock = true {
         didSet { HUDDockPolicy.shared.update(self) }
     }
+    /// Whether this window may sit outside a display's `visibleFrame` (e.g. parked past an
+    /// edge, sliding out of the dock, or anchored under the notch).
+    ///
+    /// Defaults to `true` for `.hover` and `.widget`, and `false` for `.windowed`. While
+    /// `false`, `constrainFrameRect(_:to:)` and `setFrame(_:display:)` keep the window inside
+    /// `visibleFrame` (shrinking resizable windows to fit and keeping the top bar below the
+    /// menu bar), and `HUDWindowBoundsKeeper` re-fits the window automatically when displays
+    /// change or wake. A `.windowed` panel that supports edge parking sets this to `true`
+    /// while parked and back to `false` once unparked.
+    open var allowsOffScreenFrame = true {
+        didSet { boundsKeeper.update(self) }
+    }
 
     open override var canBecomeKey: Bool { behavior == .windowed || keyable }
     open override var canBecomeMain: Bool { behavior == .windowed }
 
-    /// HUD panels park off-screen at any edge, including the top. AppKit's default
-    /// keeps windows below the menu bar and inside the visible frame, which would
-    /// silently undo a park at the top edge, so the recipe does not constrain frames.
-    open override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    /// Keeps constrained windows (`.windowed` unless parked) inside `screen.visibleFrame`
+    /// (shrinking resizable borderless windows to fit, which AppKit's default skips for
+    /// borderless windows). Unconstrained panels (`.hover`, `.widget`, or parked windows)
+    /// return `frameRect` unchanged so top-edge parking and notch anchoring work.
+    open override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        guard !allowsOffScreenFrame else { return frameRect }
+        let current = boundsKeeper.screens.all()
+        let visible: CGRect? = screen?.visibleFrame
+            ?? HUDParking.visibleFrame(for: frameRect, among: current)
+            ?? boundsKeeper.screens.fallback()
+            ?? self.screen?.visibleFrame
+        guard let visible, visible.width > 0, visible.height > 0 else { return frameRect }
+        return HUDParking.fittedFrame(for: frameRect, in: visible,
+                                      minSize: minSize,
+                                      resizable: styleMask.contains(.resizable))
+    }
+
+    open override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        // AppKit skips `constrainFrameRect` for non-animated `setFrame` on `.borderless` windows,
+        // so enforce it explicitly when this window is constrained to the visible screen.
+        let target = allowsOffScreenFrame ? frameRect : constrainFrameRect(frameRect, to: nil)
+        super.setFrame(target, display: flag)
+    }
+
+    /// Re-fits this window into a visible screen if it is constrained (`!allowsOffScreenFrame`)
+    /// and its top drag bar is currently unreachable or its size exceeds its display.
+    public func fitToVisibleScreen() {
+        _ = boundsKeeper.reconcile(self, reason: "manual")
+    }
 
     /// The hover style mask.
     public static let recipeStyleMask: NSWindow.StyleMask = [.borderless, .nonactivatingPanel, .fullSizeContentView]
@@ -131,9 +168,11 @@ open class HUDPanelWindow: NSPanel {
         // themselves (text views, sliders) still win because they handle mouseDown first.
         isMovableByWindowBackground = true
         isMovable = true
+        allowsOffScreenFrame = behavior != .windowed
         if behavior == .widget { setWidgetLocked(true) }
         HUDDockPolicy.shared.update(self)
         presenceKeeper.update(self)
+        boundsKeeper.update(self)
     }
 
     /// NSPanel reads `.nonactivatingPanel` once, at init: inserting or removing it later
@@ -198,22 +237,27 @@ open class HUDPanelWindow: NSPanel {
     }
 
     // Keep the activation policy in step with visibility, hover windows on the user's Space,
-    // and every all-Spaces window in the presence keeper's care while it is ordered in.
+    // all-Spaces windows in the presence keeper's care, and constrained windows inside the
+    // visible screen.
     open override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
         if place == .out { cancelSpaceMove() }
+        if place != .out && !allowsOffScreenFrame { _ = boundsKeeper.reconcile(self, reason: "show") }
         let hoverShow = place != .out && prepareHoverShow()
         super.order(place, relativeTo: otherWin)
         if hoverShow { finishHoverShow() }
         HUDDockPolicy.shared.update(self)
         presenceKeeper.update(self)
+        boundsKeeper.update(self)
     }
 
     open override func orderFrontRegardless() {
+        if !allowsOffScreenFrame { _ = boundsKeeper.reconcile(self, reason: "show") }
         let hoverShow = prepareHoverShow()
         super.orderFrontRegardless()
         if hoverShow { finishHoverShow() }
         HUDDockPolicy.shared.update(self)
         presenceKeeper.update(self)
+        boundsKeeper.update(self)
     }
 
     open override func close() {
@@ -221,6 +265,7 @@ open class HUDPanelWindow: NSPanel {
         super.close()
         HUDDockPolicy.shared.update(self)
         presenceKeeper.update(self)
+        boundsKeeper.update(self)
     }
 
     /// The keeper that tracks this window while it is ordered in (`HUDPresenceKeeper`); tests
@@ -230,6 +275,16 @@ open class HUDPanelWindow: NSPanel {
             guard oldValue !== presenceKeeper else { return }
             oldValue.forget(self)
             presenceKeeper.update(self)
+        }
+    }
+
+    /// The keeper that keeps this window inside the visible screen across display changes and
+    /// wake while `!allowsOffScreenFrame`; tests substitute their own.
+    var boundsKeeper: HUDWindowBoundsKeeper = .shared {
+        didSet {
+            guard oldValue !== boundsKeeper else { return }
+            oldValue.forget(self)
+            boundsKeeper.update(self)
         }
     }
 
@@ -385,6 +440,7 @@ open class HUDPanelWindow: NSPanel {
     /// the menu bar. Frame math is `HUDNotchGeometry.anchorFrame(for:)`; call again after a
     /// resize or a screen change.
     public func anchorUnderNotch(size: CGSize, geometry: HUDNotchGeometry) {
+        allowsOffScreenFrame = true
         level = Self.notchAnchorLevel
         setFrame(geometry.anchorFrame(for: size), display: true)
     }
