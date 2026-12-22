@@ -324,3 +324,7 @@ MIT, see [LICENSE](LICENSE). `Kits/VoiceKit/Vendor/Kokoro` is Apache-2.0, see it
 [PROVENANCE.md](Kits/VoiceKit/Vendor/Kokoro/PROVENANCE.md). `Kits/VoiceKit/Vendor/onnxruntime-swift-package-manager` is MIT, see its
 [LICENSE](Kits/VoiceKit/Vendor/onnxruntime-swift-package-manager/LICENSE) and
 [PROVENANCE.md](Kits/VoiceKit/Vendor/onnxruntime-swift-package-manager/PROVENANCE.md).
+
+## File search
+
+The Foundation-only `HUDFileSearch` product provides `FileNameQuery` for Spotlight filename predicates. It matches all whitespace-separated terms in any order. The launcher variant also excludes app bundles.

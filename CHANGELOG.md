@@ -7,6 +7,9 @@ is 0.x a contract addition bumps the minor version and additive API or fixes the
 
 ## [Unreleased]
 
+### Added
+- The Foundation-only HUDFileSearch library shares multiword filename matching between MacHUD and Sift.
+
 ## [0.6.1] - 2026-12-20
 
 ### Added
