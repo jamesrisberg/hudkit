@@ -9,6 +9,9 @@ is 0.x a contract addition bumps the minor version and additive API or fixes the
 
 ### Added
 - The Foundation-only HUDFileSearch library shares multiword filename matching between MacHUD and Sift.
+- `HUDAccessibility`: whether an app may control other apps and how far that reaches (`Scope`:
+  none, selected apps or system-wide), the name of the Privacy & Security pane that grants it on
+  this macOS release, and opening it. MacHUD and Stash use it.
 
 ## [0.6.1] - 2026-12-20
 

@@ -52,6 +52,7 @@ Check HUDKit out next to the apps (`~/dev/hudkit` beside `~/dev/sift`) and depen
 | Notch | `HUDNotchGeometry`, `HUDFullscreenObserver`, `HUDScreenSnapshot`, `HUDWindowSnapshot` |
 | Spaces and screens | `HUDEnvironmentMonitor` |
 | Hotkeys | `HUDHotKey`, `HUDHotKeyCenter`, `HUDCommandHotKeys` |
+| Permissions | `HUDAccessibility` |
 | Menu bar | `HUDStatusIcon`, `HUDMenuBridge`, `HUDStatusItemPolicy`, `HUDMenuHost` |
 
 ### The contract in ten lines
